@@ -162,6 +162,36 @@ if ! grep -q 'screenSaver.rawValue + 3' "$PALETTE"; then
   fail "取色板窗口层级不够高"
 fi
 
+# A missing NSHighResolutionCapable flag drops the whole app into 1x mode:
+# a 2x captured bitmap is then drawn through a 1x window backing store and the
+# pinned image looks blurred and "compressed" on a Retina display.
+if ! plutil -p Resources/Info-Host.plist | grep -q '"NSHighResolutionCapable" => true'; then
+  fail "Info.plist 未声明 NSHighResolutionCapable，贴图会按 1x 渲染而发虚"
+fi
+
+# A capture smaller than the requested size must keep its native pixels.
+if ! grep -q 'source.width >= pixels.width' Sources/Screenshot/Core/CapturedScreen.swift; then
+  fail "截图可能被放大插值，贴图会发虚"
+fi
+if ! grep -q 'func resampled' Sources/Screenshot/Core/CapturedScreen.swift; then
+  fail "截图缺少受控的降采样实现"
+fi
+
+# A pin sized from the raw (fractional) selection stretches its bitmap by a
+# fraction of a pixel, which softens the whole image. It must be sized from
+# the composed bitmap instead.
+if ! grep -q 'ScreenshotComposer.displayPointSize' "$CONTROLLER"; then
+  fail "贴图没有按位图反推点尺寸，整张图会被重采样发虚"
+fi
+if ! grep -q 'static func displayPointSize' Sources/Screenshot/Core/ScreenshotComposer.swift; then
+  fail "截图合成器缺少位图对齐的点尺寸计算"
+fi
+
+# JPEG saves must not throw away quality on text-heavy screenshots.
+if ! grep -q 'kCGImageDestinationLossyCompressionQuality: 1.0' "$CONTROLLER"; then
+  fail "JPEG 保存质量不是最高，文字会出现压缩噪点"
+fi
+
 if [[ "$FAILED" -ne 0 ]]; then
   exit 1
 fi

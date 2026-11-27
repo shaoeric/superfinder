@@ -838,6 +838,70 @@ do {
     }
 }
 
+// MARK: - Capture fidelity (never upsample)
+
+do {
+    // A 1x capture of a 2x display must stay at 1x pixels instead of being
+    // stretched into a soft 2x bitmap; the working scale follows the pixels.
+    let small = makeTestImage(width: 100, height: 80)
+    let captured = try! CapturedScreen(
+        screenFrame: CGRect(x: 0, y: 0, width: 100, height: 80),
+        image: small,
+        workingScale: 2
+    )
+    checkEqual(captured.pixelWidth, 100, "small capture keeps its native width")
+    checkEqual(captured.pixelHeight, 80, "small capture keeps its native height")
+    checkEqual(captured.workingScale, 1, "working scale follows the real capture pixels")
+
+    // A capture larger than the requested working size is still downsampled to
+    // the working size so crops and annotations share one coordinate system.
+    let large = makeTestImage(width: 400, height: 320)
+    let downsampled = try! CapturedScreen(
+        screenFrame: CGRect(x: 0, y: 0, width: 100, height: 80),
+        image: large,
+        workingScale: 2
+    )
+    checkEqual(downsampled.pixelWidth, 200, "oversized capture is resampled to the working size")
+    checkEqual(downsampled.pixelHeight, 160, "oversized capture keeps the working height")
+    checkEqual(downsampled.workingScale, 2, "oversized capture keeps the requested scale")
+
+    // A pin composed from a downscaled capture is still the size of the crop.
+    let selection = CaptureSelection(rect: CGRect(x: 10, y: 10, width: 40, height: 30))
+    let document = ScreenshotDocument(selection: selection, workingScale: captured.workingScale, baseImage: captured.image)
+    if let composed = ScreenshotComposer.composeSelection(document: document, capturedScreen: captured) {
+        checkEqual(composed.width, 40, "pin bitmap matches the selection width at 1x")
+        checkEqual(composed.height, 30, "pin bitmap matches the selection height at 1x")
+    } else {
+        check(false, "pin composition from a native 1x capture")
+    }
+}
+
+// MARK: - Pin sizing must stay pixel aligned
+
+do {
+    // A mouse-drawn selection is fractional, so the composed bitmap is
+    // ceil(points * scale) and almost never an exact multiple of the backing
+    // scale. Sizing the pin from the raw selection makes Core Animation
+    // resample the whole bitmap (the "blurry, compressed pin" report).
+    let bitmap = makeTestImage(width: 401, height: 241)
+    let size = ScreenshotComposer.displayPointSize(image: bitmap, scale: 2)
+    checkEqual(size, CGSize(width: 200.5, height: 120.5), "pin size is derived from the bitmap")
+    checkEqual(size.width * 2, 401, "derived pin width is a whole device pixel count")
+    checkEqual(size.height * 2, 241, "derived pin height is a whole device pixel count")
+    check(size != CGSize(width: 200.3, height: 120.7), "raw fractional selection would resample")
+
+    let oneToOne = ScreenshotComposer.displayPointSize(image: bitmap, scale: 1)
+    checkEqual(oneToOne, CGSize(width: 401, height: 241), "1x displays keep one point per pixel")
+
+    // Whole-point selections round-trip exactly.
+    let even = makeTestImage(width: 400, height: 240)
+    checkEqual(
+        ScreenshotComposer.displayPointSize(image: even, scale: 2),
+        CGSize(width: 200, height: 120),
+        "whole-point selections keep their point size"
+    )
+}
+
 // MARK: - Summary
 
 try? fileManager.removeItem(at: root)

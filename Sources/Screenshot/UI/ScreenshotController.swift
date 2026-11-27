@@ -1474,7 +1474,11 @@ final class ScreenshotController {
             try Self.write(image: image, to: url)
             if let pin {
                 let session = PinEditingSession(capturedScreen: captured, document: document)
-                pin.update(image: image, pointSize: document.selection.rect.size, editingSession: session)
+                pin.update(
+                    image: image,
+                    pointSize: ScreenshotComposer.displayPointSize(image: image, scale: captured.workingScale),
+                    editingSession: session
+                )
             }
             cleanup(restoreApp: pin == nil)
             if let pin {
@@ -1510,7 +1514,7 @@ final class ScreenshotController {
         let session = PinEditingSession(capturedScreen: captured, document: document)
         let pin = PinnedImageWindow(
             image: image,
-            pointSize: selection.rect.size,
+            pointSize: ScreenshotComposer.displayPointSize(image: image, scale: captured.workingScale),
             screenFrame: screen.frame,
             editingSession: session
         )
@@ -1607,7 +1611,7 @@ final class ScreenshotController {
                 let session = PinEditingSession(capturedScreen: captured, document: document)
                 pin.update(
                     image: image,
-                    pointSize: document.selection.rect.size,
+                    pointSize: ScreenshotComposer.displayPointSize(image: image, scale: captured.workingScale),
                     editingSession: session
                 )
                 didApply = true
@@ -1736,7 +1740,10 @@ final class ScreenshotController {
         }
         var properties: CFDictionary?
         if type == .jpeg {
-            properties = [kCGImageDestinationLossyCompressionQuality: 0.9] as CFDictionary
+            // Screenshots are mostly text and sharp UI edges, where the default
+            // lossy quality shows ringing immediately. Save at maximum quality
+            // and let the file be larger instead.
+            properties = [kCGImageDestinationLossyCompressionQuality: 1.0] as CFDictionary
         }
         CGImageDestinationAddImage(destination, image, properties)
         guard CGImageDestinationFinalize(destination) else {

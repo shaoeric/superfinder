@@ -40,7 +40,7 @@ final class CapturedScreen {
         guard screenPointSize.width > 0, screenPointSize.height > 0 else {
             throw CapturedScreenError.emptyScreen
         }
-        let scale = workingScale ?? max(1, CGFloat(source.width) / screenPointSize.width)
+        var scale = workingScale ?? max(1, CGFloat(source.width) / screenPointSize.width)
         let pixels = MemoryBudget.pixelSize(forPointSize: screenPointSize, scale: scale)
         guard MemoryBudget.imageBytes(width: pixels.width, height: pixels.height) <= MemoryBudget.absoluteImageLimit else {
             throw CapturedScreenError.cannotCreateContext
@@ -48,24 +48,22 @@ final class CapturedScreen {
 
         var finalImage = source
         if source.width != pixels.width || source.height != pixels.height {
-            guard let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
-                  let context = CGContext(
-                    data: nil,
-                    width: pixels.width,
-                    height: pixels.height,
-                    bitsPerComponent: 8,
-                    bytesPerRow: 0,
-                    space: colorSpace,
-                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-                  ) else {
-                throw CapturedScreenError.cannotCreateContext
+            if source.width >= pixels.width, source.height >= pixels.height {
+                guard let resized = Self.resampled(source, width: pixels.width, height: pixels.height) else {
+                    throw CapturedScreenError.cannotCreateContext
+                }
+                finalImage = resized
+            } else {
+                // A capture that came back smaller than the requested working
+                // size stays at its native pixels. Stretching it would bake a
+                // second resampling pass into every crop, annotation and pin,
+                // which is exactly the soft, "compressed" look this class must
+                // never introduce. The working scale follows the real pixels.
+                scale = min(
+                    CGFloat(source.width) / screenPointSize.width,
+                    CGFloat(source.height) / screenPointSize.height
+                )
             }
-            context.interpolationQuality = .high
-            context.draw(source, in: CGRect(x: 0, y: 0, width: pixels.width, height: pixels.height))
-            guard let resized = context.makeImage() else {
-                throw CapturedScreenError.cannotCreateContext
-            }
-            finalImage = resized
         }
 
         self.displayID = displayID
@@ -145,5 +143,27 @@ final class CapturedScreen {
         let h = min(pixelHeight - y, Int(ceil(standardized.height * workingScale)))
         guard x >= 0, y >= 0, w > 0, h > 0 else { return nil }
         return image.cropping(to: CGRect(x: x, y: y, width: w, height: h))
+    }
+
+    /// Resamples a capture down to the working size with high-quality
+    /// interpolation. Only ever used to shrink: upscaling is refused so a
+    /// smaller-than-requested capture keeps its native pixels.
+    private static func resampled(_ image: CGImage, width: Int, height: Int) -> CGImage? {
+        guard width > 0, height > 0,
+              let colorSpace = CGColorSpace(name: CGColorSpace.sRGB),
+              let context = CGContext(
+                data: nil,
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bytesPerRow: 0,
+                space: colorSpace,
+                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return nil
+        }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
     }
 }

@@ -1,6 +1,7 @@
 import AppKit
 import CoreGraphics
 import ScreenCaptureKit
+import os
 
 enum ScreenCaptureError: LocalizedError {
     case unsupportedSystem
@@ -87,6 +88,7 @@ final class ScreenCaptureService {
                 configuration.captureResolution = .best
                 configuration.scalesToFit = true
 
+                let log = Logger(subsystem: AppConfig.logSubsystem, category: "screenshot")
                 SCScreenshotManager.captureImage(
                     contentFilter: filter,
                     configuration: configuration
@@ -99,6 +101,7 @@ final class ScreenCaptureService {
                         finish(.failure(ScreenCaptureError.captureFailed("没有返回图像")))
                         return
                     }
+                    log.info("Screen capture delivered \(image.width)x\(image.height) px for \(Int(pointSize.width))x\(Int(pointSize.height)) pt at scale \(String(format: "%.2f", scale))")
                     DispatchQueue.main.async {
                         do {
                             let captured = try CapturedScreen(
