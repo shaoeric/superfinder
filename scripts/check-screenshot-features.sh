@@ -20,7 +20,10 @@ OVERLAY="Sources/Screenshot/UI/CaptureOverlayWindow.swift"
 
 # Text editing must only auto-commit on a new mouse-down, never on the
 # mouse-up of the click that opened the editor (which used to flash and close).
-if ! grep -B8 'textEditor.commitNow()' "$CONTROLLER" | grep -q 'event.type == .leftMouseDown'; then
+# NOTE: any "producer | grep -q" under pipefail is racy (grep -q exits early and
+# the producer dies of SIGPIPE). Capture first, then use a here-string.
+TEXT_COMMIT_BODY="$(grep -B8 'textEditor.commitNow()' "$CONTROLLER" || true)"
+if ! grep -q 'event.type == .leftMouseDown' <<<"$TEXT_COMMIT_BODY"; then
   fail "文本编辑未按鼠标按下事件提交，可能再次出现闪退"
 fi
 
@@ -40,10 +43,10 @@ fi
 # Copying a normal screenshot exits the session like Esc, while copying from
 # a live pin editor must keep that editor open.
 COPY_BODY="$(awk '/private func copySelectionToPasteboard/{flag=1} flag{print} flag&&/^    }$/{exit}' "$CONTROLLER")"
-if ! printf '%s\n' "$COPY_BODY" | grep -q 'editingPin != nil'; then
+if ! grep -q 'editingPin != nil' <<<"$COPY_BODY"; then
   fail "⌘C 没有区分截图模式与贴图编辑模式"
 fi
-if ! printf '%s\n' "$COPY_BODY" | grep -q 'cleanup(restoreApp: true)'; then
+if ! grep -q 'cleanup(restoreApp: true)' <<<"$COPY_BODY"; then
   fail "截图模式 ⌘C 复制后没有退出截屏"
 fi
 
@@ -59,10 +62,11 @@ fi
 if ! grep -q '复制选中文本' "$PIN" || ! grep -q '复制全部文本' "$PIN" || ! grep -q '识别结果' "$PIN"; then
   fail "贴图右键菜单缺少选中文本/全部文本/识别结果"
 fi
-if ! awk '/override func performKeyEquivalent/,/^    }$/' "$PIN" | grep -q 'onCopy?()'; then
+PIN_KEY_BODY="$(awk '/override func performKeyEquivalent/,/^    }$/' "$PIN")"
+if ! grep -q 'onCopy?()' <<<"$PIN_KEY_BODY"; then
   fail "贴图 ⌘C 没有保持复制图片"
 fi
-if awk '/override func performKeyEquivalent/,/^    }$/' "$PIN" | grep -q 'copySelectedText\|copyAllText'; then
+if grep -q 'copySelectedText\|copyAllText' <<<"$PIN_KEY_BODY"; then
   fail "贴图 ⌘C 被改成了复制文字"
 fi
 
@@ -162,10 +166,10 @@ if ! grep -q 'showCrosshair' "$CONTROLLER"; then
   fail "控制器没有更新十字辅助线"
 fi
 MOUSE_MOVED_BODY="$(awk '/private func mouseMoved/{flag=1} flag{print} flag&&/^    }$/{exit}' "$CONTROLLER")"
-if ! printf '%s\n' "$MOUSE_MOVED_BODY" | grep -q 'showCrosshair'; then
+if ! grep -q 'showCrosshair' <<<"$MOUSE_MOVED_BODY"; then
   fail "鼠标移动没有更新十字辅助线"
 fi
-if printf '%s\n' "$MOUSE_MOVED_BODY" | grep -q 'updateHUD()'; then
+if grep -q 'updateHUD()' <<<"$MOUSE_MOVED_BODY"; then
   fail "鼠标移动仍在重绘 HUD"
 fi
 

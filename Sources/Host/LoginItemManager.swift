@@ -22,11 +22,24 @@ final class LoginItemManager {
 
     private let fileManager = FileManager.default
 
+    /// Blocking check. Prefer `isEnabledAsync` from UI code: a slow (or huge)
+    /// `launchctl print` must never block the main thread.
     var isEnabled: Bool {
         guard fileManager.fileExists(atPath: AppConfig.launchAgentPlistURL.path) else {
             return false
         }
         let result = try? ProcessRunner.run(
+            "/bin/launchctl",
+            ["print", "gui/\(AppConfig.userID)/\(AppConfig.launchAgentLabel)"]
+        )
+        return result?.status == 0
+    }
+
+    func isEnabledAsync() async -> Bool {
+        guard fileManager.fileExists(atPath: AppConfig.launchAgentPlistURL.path) else {
+            return false
+        }
+        let result = try? await ProcessRunner.runAsync(
             "/bin/launchctl",
             ["print", "gui/\(AppConfig.userID)/\(AppConfig.launchAgentLabel)"]
         )

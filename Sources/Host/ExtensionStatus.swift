@@ -37,8 +37,25 @@ enum ExtensionStatus {
         guard result.status == 0 else {
             return .unknown
         }
+        return state(fromPluginOutput: result.standardOutput)
+    }
 
-        for line in result.standardOutput.split(separator: "\n") {
+    /// Non-blocking variant for UI code.
+    static func currentAsync() async -> State {
+        if #available(macOS 10.14, *), FIFinderSyncController.isExtensionEnabled {
+            return .enabled
+        }
+        guard let result = try? await ProcessRunner.runAsync(
+            "/usr/bin/pluginkit",
+            ["-mAD", "-p", "com.apple.FinderSync"]
+        ), result.status == 0 else {
+            return .unknown
+        }
+        return state(fromPluginOutput: result.standardOutput)
+    }
+
+    private static func state(fromPluginOutput output: String) -> State {
+        for line in output.split(separator: "\n") {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             guard let matchRange = trimmed.range(of: AppConfig.extensionBundleID) else { continue }
             guard matchRange.lowerBound == trimmed.startIndex else { continue }

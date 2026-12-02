@@ -69,7 +69,7 @@ if ! grep -q 'FinderHiddenFilesToggler.toggle' "$COORDINATOR"; then
   fail "主程序没有走不重启 Finder 的直接切换路径"
 fi
 DIRECT_BODY="$(awk '/private func handleToggleHiddenFiles/{flag=1} flag{print} flag&&/^    }$/{exit}' "$COORDINATOR")"
-if printf '%s\n' "$DIRECT_BODY" | grep -q 'killall'; then
+if grep -q 'killall' <<<"$DIRECT_BODY"; then
   fail "正常切换路径仍在重启 Finder"
 fi
 if ! grep -q 'presentAccessibilityPrompt' "$COORDINATOR" \
@@ -102,7 +102,29 @@ if ! grep -q 'shared-preference.read-only' "$ENTITLEMENTS" \
   fail "扩展缺少 Finder 偏好域的只读权限"
 fi
 
+# The settings window used to run launchctl on the main thread while becoming
+# key; a slow child froze the whole app. UI code must use the async variants and
+# the runner must drain pipes and give up after a timeout.
+if grep -q 'ProcessRunner.run(' Sources/Host/SettingsWindowController.swift; then
+  fail "设置窗口仍在主线程同步执行子进程，可能再次卡死"
+fi
+if ! grep -q 'isEnabledAsync' Sources/Host/LoginItemManager.swift; then
+  fail "登录项状态缺少异步检查"
+fi
+if ! grep -q 'currentAsync' Sources/Host/ExtensionStatus.swift; then
+  fail "Finder 扩展状态缺少异步检查"
+fi
+if ! grep -q 'readDataToEndOfFile' Sources/Host/ProcessRunner.swift; then
+  fail "子进程管道没有并发读取，可能死锁"
+fi
+if ! grep -q 'timedOut' Sources/Host/ProcessRunner.swift; then
+  fail "子进程缺少超时保护"
+fi
+if ! grep -q 'SIGKILL' Sources/Host/ProcessRunner.swift; then
+  fail "超时的子进程没有被强制结束"
+fi
+
 if [[ "$FAILED" -ne 0 ]]; then
   exit 1
 fi
-echo "Finder 功能检查通过：状态标题、原生 ⌘⇧. 直接切换、辅助功能授权提示、显式重启回退和稳定签名。"
+echo "Finder 功能检查通过：状态标题、原生 ⌘⇧. 直接切换、辅助功能授权提示、显式重启回退、稳定签名、设置窗口不阻塞主线程。"

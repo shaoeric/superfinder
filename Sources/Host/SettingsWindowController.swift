@@ -10,7 +10,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         target: nil,
         action: nil
     )
-    private let versionLabel = NSTextField(labelWithString: "版本 1.5.1 · 本地自签名证书")
+    private let versionLabel = NSTextField(labelWithString: "版本 1.5.2 · 本地自签名证书")
     private let screenRecordingLabel = NSTextField(labelWithString: "")
 
     var onStartScreenshot: (() -> Void)?
@@ -225,7 +225,30 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - State
 
     private func refresh() {
-        let state = ExtensionStatus.current()
+        if CGPreflightScreenCaptureAccess() {
+            screenRecordingLabel.stringValue = "屏幕录制：已授权"
+            screenRecordingLabel.textColor = .systemGreen
+        } else {
+            screenRecordingLabel.stringValue = "屏幕录制：未授权（截屏前需要在系统设置中允许）"
+            screenRecordingLabel.textColor = .systemOrange
+        }
+
+        // Everything below shells out (pluginkit / launchctl). It must never run
+        // on the main thread: a slow command used to freeze the app the moment
+        // this window became key.
+        statusLabel.stringValue = "状态：检查中…"
+        statusLabel.textColor = .secondaryLabelColor
+        autoStartCheckbox.state = .mixed
+
+        Task { @MainActor in
+            let state = await ExtensionStatus.currentAsync()
+            self.apply(extensionState: state)
+            let enabled = await LoginItemManager.shared.isEnabledAsync()
+            self.autoStartCheckbox.state = enabled ? .on : .off
+        }
+    }
+
+    private func apply(extensionState state: ExtensionStatus.State) {
         statusLabel.stringValue = "状态：\(state.displayName)"
         switch state {
         case .enabled:
@@ -234,16 +257,6 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             statusLabel.textColor = .systemOrange
         case .unknown:
             statusLabel.textColor = .secondaryLabelColor
-        }
-
-        autoStartCheckbox.state = LoginItemManager.shared.isEnabled ? .on : .off
-
-        if CGPreflightScreenCaptureAccess() {
-            screenRecordingLabel.stringValue = "屏幕录制：已授权"
-            screenRecordingLabel.textColor = .systemGreen
-        } else {
-            screenRecordingLabel.stringValue = "屏幕录制：未授权（截屏前需要在系统设置中允许）"
-            screenRecordingLabel.textColor = .systemOrange
         }
     }
 
@@ -320,15 +333,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             alert.informativeText = error.localizedDescription
             alert.runModal()
         }
-        autoStartCheckbox.state = LoginItemManager.shared.isEnabled ? .on : .off
-
-        if CGPreflightScreenCaptureAccess() {
-            screenRecordingLabel.stringValue = "屏幕录制：已授权"
-            screenRecordingLabel.textColor = .systemGreen
-        } else {
-            screenRecordingLabel.stringValue = "屏幕录制：未授权（截屏前需要在系统设置中允许）"
-            screenRecordingLabel.textColor = .systemOrange
-        }
+        refresh()
     }
 
     @objc private func restartFinderAction(_ sender: Any?) {
