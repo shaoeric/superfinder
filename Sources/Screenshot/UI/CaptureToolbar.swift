@@ -30,15 +30,11 @@ final class CaptureToolbar: NSPanel {
     var onFontSizeChanged: ((CGFloat) -> Void)?
     var onEraserSizeChanged: ((CGFloat) -> Void)?
     var onEraserShapeChanged: ((EraserShape) -> Void)?
-    var onCopySelectedText: (() -> Void)?
-    var onCopyAllText: (() -> Void)?
-    var onShowTextPanel: (() -> Void)?
 
     private let rectRow = NSStackView()
     private let lineRow = NSStackView()
     private let textRow = NSStackView()
     private let eraserRow = NSStackView()
-    private let textSelectRow = NSStackView()
     private let propertyContainer = NSStackView()
     private let mainRow = NSStackView()
     private var toolButtons: [CaptureTool: NSButton] = [:]
@@ -186,11 +182,9 @@ final class CaptureToolbar: NSPanel {
             eraserShapeControl.selectedSegment = defaults.eraserShape == .circle ? 0 : 1
             eraserSizeSlider.doubleValue = Double(defaults.eraserSize)
             eraserSizeLabel.stringValue = String(format: "%.0f", defaults.eraserSize)
-        } else if tool == .selectText {
-            row = textSelectRow
         }
 
-        for candidate in [rectRow, lineRow, textRow, eraserRow, textSelectRow] {
+        for candidate in [rectRow, lineRow, textRow, eraserRow] {
             candidate.isHidden = candidate != row
         }
         propertyContainer.isHidden = row == nil
@@ -243,8 +237,7 @@ final class CaptureToolbar: NSPanel {
         buildLineRow()
         buildTextRow()
         buildEraserRow()
-        buildTextSelectRow()
-        for row in [rectRow, lineRow, textRow, eraserRow, textSelectRow] {
+        for row in [rectRow, lineRow, textRow, eraserRow] {
             row.orientation = .horizontal
             row.spacing = 7
             row.alignment = .centerY
@@ -381,24 +374,6 @@ final class CaptureToolbar: NSPanel {
         eraserRow.addArrangedSubview(eraserSizeSlider)
         styleValueLabel(eraserSizeLabel)
         eraserRow.addArrangedSubview(eraserSizeLabel)
-    }
-
-    private func buildTextSelectRow() {
-        textSelectRow.addArrangedSubview(label("悬停文字可拖选"))
-        textSelectRow.addArrangedSubview(separator())
-        textSelectRow.addArrangedSubview(makeTextButton(title: "复制选中文本", action: #selector(copySelectedTextAction)))
-        textSelectRow.addArrangedSubview(makeTextButton(title: "复制全部文本", action: #selector(copyAllTextAction)))
-        textSelectRow.addArrangedSubview(makeTextButton(title: "校对…", action: #selector(showTextPanelAction)))
-    }
-
-    private func makeTextButton(title: String, action: Selector) -> NSButton {
-        let button = NSButton(title: title, target: self, action: action)
-        button.bezelStyle = .rounded
-        button.controlSize = .small
-        button.font = .systemFont(ofSize: 11)
-        button.translatesAutoresizingMaskIntoConstraints = false
-        button.heightAnchor.constraint(equalToConstant: 22).isActive = true
-        return button
     }
 
     private func layoutAndSize() {
@@ -541,9 +516,6 @@ final class CaptureToolbar: NSPanel {
     @objc private func cancelAction() { guard !isRefreshing else { return }; onCancel?() }
     @objc private func pinAction() { guard !isRefreshing else { return }; onPin?() }
     @objc private func saveAction() { guard !isRefreshing else { return }; onSave?() }
-    @objc private func copySelectedTextAction() { onCopySelectedText?() }
-    @objc private func copyAllTextAction() { onCopyAllText?() }
-    @objc private func showTextPanelAction() { onShowTextPanel?() }
 
     @objc private func rectWidthAction() {
         guard !isRefreshing else { return }

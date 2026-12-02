@@ -73,7 +73,7 @@ echo "==> Compiling host app"
   -framework AppKit -framework FinderSync -framework Carbon -framework QuartzCore \
   -framework ApplicationServices -framework CoreGraphics \
   -framework ScreenCaptureKit -framework ImageIO -framework UniformTypeIdentifiers \
-  -framework VisionKit \
+  -framework Vision \
   "${SHARED_SOURCES[@]}" "${SCREENSHOT_SOURCES[@]}" "${HOST_SOURCES[@]}" \
   -o "$HOST_BIN"
 

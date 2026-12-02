@@ -34,6 +34,7 @@ mkdir -p "$BUILD/.module-cache" "$BUILD/.test-tmp"
   Sources/Screenshot/Core/ScreenshotComposer.swift \
   Sources/Screenshot/Core/ScreenshotDocument.swift \
   Sources/Screenshot/Core/ScreenshotPasteboard.swift \
+  Sources/Screenshot/Core/TextSelectionModel.swift \
   Sources/Screenshot/Core/TextLayout.swift \
   -framework AppKit -framework QuartzCore \
   Tests/main.swift \

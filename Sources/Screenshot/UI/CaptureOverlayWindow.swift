@@ -56,12 +56,6 @@ final class CaptureOverlayWindow: NSPanel {
     func showBrushCursor(at point: CGPoint?, size: CGFloat, shape: EraserShape) {
         overlayView.showBrushCursor(at: point, size: size, shape: shape)
     }
-    func setTextToolActive(_ active: Bool) { overlayView.setTextToolActive(active) }
-    func setTextAnalysis(_ analysis: ImageAnalysis?) { overlayView.setTextAnalysis(analysis) }
-    func clearTextSelection() { overlayView.clearTextSelection() }
-    func selectedText() -> String? { overlayView.selectedText() }
-    var hasTextSelection: Bool { overlayView.hasTextSelection }
-    func hasText(atScreenLocal point: CGPoint) -> Bool { overlayView.hasText(atScreenLocal: point) }
 }
 
 final class CaptureOverlayView: NSView {
@@ -77,8 +71,6 @@ final class CaptureOverlayView: NSView {
     private let chromeRoot = CALayer()
     private let previewRoot = CALayer()
     private let crosshairLayer = CAShapeLayer()
-    private let textHost = LiveTextOverlayHost()
-    private var textSelectionActive = false
     private var trackingAreaRef: NSTrackingArea?
 
     private(set) var capturedScreen: CapturedScreen?
@@ -162,12 +154,6 @@ final class CaptureOverlayView: NSView {
         root.addSublayer(previewRoot)
         root.addSublayer(crosshairLayer)
 
-        // The live text layer sits above the bitmap and every annotation
-        // layer. It only receives events over recognised text.
-        textHost.frame = .zero
-        textHost.isHidden = true
-        addSubview(textHost)
-
         updateSelectionLayers()
         updateFrozenLayer()
         rebuildAnnotationLayers()
@@ -188,7 +174,6 @@ final class CaptureOverlayView: NSView {
         crosshairLayer.frame = bounds
         updateSelectionLayers()
         updateFrozenLayer()
-        updateTextHostFrame()
         CATransaction.commit()
     }
 
@@ -262,7 +247,6 @@ final class CaptureOverlayView: NSView {
         self.document = document
         self.selection = selection
         self.tool = tool
-        textSelectionActive = tool == .selectText
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         updateSelectionLayers()
@@ -284,9 +268,7 @@ final class CaptureOverlayView: NSView {
 
     func updateTool(_ tool: CaptureTool) {
         self.tool = tool
-        textSelectionActive = tool == .selectText
         rebuildChrome()
-        updateTextHostFrame()
     }
 
     func updateSelectionState(selectedID: UUID?, hoveredID: UUID?, editingTextID: UUID?) {
@@ -427,7 +409,6 @@ final class CaptureOverlayView: NSView {
 
         guard let selection, active else {
             dimMaskLayer.path = CGPath(rect: bounds, transform: nil)
-            textHost.isHidden = true
             return
         }
 
@@ -438,52 +419,6 @@ final class CaptureOverlayView: NSView {
         dimMaskLayer.path = maskPath
         dimMaskLayer.fillRule = .evenOdd
         updateFrozenLayer()
-        updateTextHostFrame()
-    }
-
-    // MARK: - Live text
-
-    private func updateTextHostFrame() {
-        guard let selection, active, textSelectionActive else {
-            textHost.isHidden = true
-            return
-        }
-        textHost.frame = viewRect(forScreenRect: selection.rect)
-        textHost.isHidden = false
-    }
-
-    /// The text layer only exists while the 选字 tool is active; every other
-    /// tool keeps dragging/moving the selection exactly as before.
-    func setTextToolActive(_ isActive: Bool) {
-        textSelectionActive = isActive
-        if !isActive {
-            textHost.clearSelection()
-        }
-        updateTextHostFrame()
-    }
-
-    func setTextAnalysis(_ analysis: ImageAnalysis?) {
-        textHost.setAnalysis(analysis)
-    }
-
-    var hasTextSelection: Bool { textHost.hasSelection }
-
-    func clearTextSelection() {
-        textHost.clearSelection()
-    }
-
-    func selectedText() -> String? {
-        textHost.selectedText()
-    }
-
-    /// Screen-local point (top-left origin) to host coordinates.
-    func hasText(atScreenLocal point: CGPoint) -> Bool {
-        guard textSelectionActive, let selection, !textHost.isHidden else { return false }
-        let local = CGPoint(
-            x: point.x - selection.rect.minX,
-            y: selection.rect.maxY - point.y
-        )
-        return textHost.hasText(at: local)
     }
 
     private func updateFrozenLayer() {

@@ -902,113 +902,73 @@ do {
     )
 }
 
-// MARK: - Live Text decisions
-
-do {
-    let selection = CGRect(x: 10, y: 10, width: 100, height: 50)
-
-    check(
-        LiveTextPolicy.shouldStartTextSelection(
-            isEditing: true,
-            textToolActive: true,
-            point: CGPoint(x: 50, y: 30),
-            selectionRect: selection,
-            hasText: true
-        ),
-        "text tool selects text inside the selection"
-    )
-    check(
-        !LiveTextPolicy.shouldStartTextSelection(
-            isEditing: true,
-            textToolActive: false,
-            point: CGPoint(x: 50, y: 30),
-            selectionRect: selection,
-            hasText: true
-        ),
-        "other tools keep dragging instead of selecting text"
-    )
-    check(
-        !LiveTextPolicy.shouldStartTextSelection(
-            isEditing: true,
-            textToolActive: true,
-            point: CGPoint(x: 50, y: 30),
-            selectionRect: selection,
-            hasText: false
-        ),
-        "clicks that miss text do not start a text selection"
-    )
-    check(
-        !LiveTextPolicy.shouldStartTextSelection(
-            isEditing: true,
-            textToolActive: true,
-            point: CGPoint(x: 400, y: 400),
-            selectionRect: selection,
-            hasText: true
-        ),
-        "clicks outside the selection never select text"
-    )
-    check(
-        !LiveTextPolicy.shouldStartTextSelection(
-            isEditing: false,
-            textToolActive: true,
-            point: CGPoint(x: 50, y: 30),
-            selectionRect: selection,
-            hasText: true
-        ),
-        "text selection is limited to the editing state"
-    )
-
-    checkEqual(LiveTextPolicy.pinEscapeAction(hasSelection: true), .clearSelection, "Esc clears a pin text selection first")
-    checkEqual(LiveTextPolicy.pinEscapeAction(hasSelection: false), .closePin, "Esc closes the pin when nothing is selected")
-    checkEqual(
-        LiveTextPolicy.editorEscapeAction(hasSelection: true, textToolActive: true),
-        .clearSelection,
-        "Esc clears the editor text selection first"
-    )
-    checkEqual(
-        LiveTextPolicy.editorEscapeAction(hasSelection: false, textToolActive: true),
-        .leaveTextTool,
-        "Esc leaves the text tool after the selection is cleared"
-    )
-    checkEqual(
-        LiveTextPolicy.editorEscapeAction(hasSelection: false, textToolActive: false),
-        .cancelSession,
-        "Esc still cancels the screenshot outside text mode"
-    )
-
-    let enabled = LiveTextPolicy.pinMenuState(isSupported: true, hasSelection: true)
-    check(enabled.copySelectionEnabled, "copy-selection is enabled with a selection")
-    check(enabled.copyAllEnabled && enabled.panelEnabled, "copy-all and panel stay available")
-    let noSelection = LiveTextPolicy.pinMenuState(isSupported: true, hasSelection: false)
-    check(!noSelection.copySelectionEnabled, "copy-selection is disabled without a selection")
-    let unsupported = LiveTextPolicy.pinMenuState(isSupported: false, hasSelection: true)
-    check(
-        !unsupported.copySelectionEnabled && !unsupported.copyAllEnabled && !unsupported.panelEnabled,
-        "every text entry is disabled when Live Text is unsupported"
-    )
-
-    checkEqual(
-        LiveTextPolicy.copySource(hasSelection: true, selectedTextAvailable: true),
-        .selection,
-        "macOS 14 copies the selection"
-    )
-    checkEqual(
-        LiveTextPolicy.copySource(hasSelection: true, selectedTextAvailable: false),
-        .allText,
-        "macOS 13 falls back to the full transcript"
-    )
-    checkEqual(
-        LiveTextPolicy.copySource(hasSelection: false, selectedTextAvailable: true),
-        .allText,
-        "no selection copies everything"
-    )
-}
 
 do {
     let pasteboard = NSPasteboard(name: NSPasteboard.Name("com.shaobt.superfinder.livetext.tests"))
     check(ScreenshotPasteboard.copy(text: "你好 SuperFinder", to: pasteboard), "text is written to the pasteboard")
     checkEqual(pasteboard.string(forType: .string), "你好 SuperFinder", "pasteboard keeps the recognised text")
     check(!ScreenshotPasteboard.copy(text: "", to: pasteboard), "empty text is not copied")
+}
+
+// MARK: - Pinned text selection model
+
+do {
+    func makeLine(_ text: String, rect: CGRect, characterWidth: CGFloat) -> RecognizedTextLine {
+        RecognizedTextLine(text: text, rect: rect) { index in
+            guard index >= 0, index < text.count else { return nil }
+            return CGRect(
+                x: rect.minX + CGFloat(index) * characterWidth,
+                y: rect.minY,
+                width: characterWidth,
+                height: rect.height
+            )
+        }
+    }
+
+    let model = TextSelectionModel(lines: [
+        makeLine("abc", rect: CGRect(x: 10, y: 50, width: 30, height: 10), characterWidth: 10),
+        makeLine("def", rect: CGRect(x: 10, y: 20, width: 30, height: 10), characterWidth: 10)
+    ])
+
+    checkEqual(model.transcript, "abc\ndef", "transcript joins lines with newlines")
+    checkEqual(model.lineIndex(at: CGPoint(x: 15, y: 55)), 0, "point on the first line hits it")
+    checkEqual(model.lineIndex(at: CGPoint(x: 15, y: 25)), 1, "point on the second line hits it")
+    checkEqual(model.lineIndex(at: CGPoint(x: 15, y: 63)), 0, "hovering just above a line still counts")
+    checkEqual(model.lineIndex(at: CGPoint(x: 200, y: 200)), nil, "empty area is not text")
+
+    checkEqual(model.characterIndex(inLine: 0, at: CGPoint(x: 12, y: 55)), 0, "line start maps to the first character")
+    checkEqual(model.characterIndex(inLine: 0, at: CGPoint(x: 22, y: 55)), 1, "mid-line maps to the second character")
+    checkEqual(model.characterIndex(inLine: 0, at: CGPoint(x: 45, y: 55)), 3, "past the end maps to the line end")
+
+    let range = model.makeRange(anchor: (line: 1, character: 2), focus: (line: 0, character: 1))
+    checkEqual(range.startLine, 0, "dragging upwards normalises the selection start")
+    checkEqual(range.startCharacter, 1, "selection start character is normalised")
+    checkEqual(range.endLine, 1, "selection end line is normalised")
+    checkEqual(range.endCharacter, 2, "selection end character is normalised")
+
+    let rects = model.selectionRects(range)
+    checkEqual(rects.count, 2, "a two-line selection produces one rect per line")
+    checkEqual(rects.first, CGRect(x: 20, y: 50, width: 20, height: 10), "first rect covers the selected characters")
+    checkEqual(rects.last, CGRect(x: 10, y: 20, width: 20, height: 10), "second rect covers the selected characters")
+    checkEqual(model.text(in: range), "bc\nde", "selection text matches the highlighted characters")
+
+    checkEqual(model.clampedLineIndex(at: CGPoint(x: 0, y: 900)), 0, "dragging above the text clamps to the first line")
+    checkEqual(model.clampedLineIndex(at: CGPoint(x: 0, y: -900)), 1, "dragging below the text clamps to the last line")
+}
+
+// MARK: - Pinned text menu
+
+do {
+    checkEqual(LiveTextPolicy.pinEscapeAction(hasSelection: true), .clearSelection, "Esc clears a text selection first")
+    checkEqual(LiveTextPolicy.pinEscapeAction(hasSelection: false), .closePin, "Esc closes the pin when nothing is selected")
+
+    let withSelection = LiveTextPolicy.pinMenuState(hasSelection: true)
+    check(withSelection.copySelectionEnabled, "copy-selection is enabled with a selection")
+    check(withSelection.copyAllEnabled && withSelection.panelEnabled, "copy-all and the panel stay available")
+
+    let withoutSelection = LiveTextPolicy.pinMenuState(hasSelection: false)
+    check(!withoutSelection.copySelectionEnabled, "copy-selection is disabled without a selection")
+    check(withoutSelection.copyAllEnabled && withoutSelection.panelEnabled, "copy-all and the panel stay enabled")
 }
 
 // MARK: - Summary

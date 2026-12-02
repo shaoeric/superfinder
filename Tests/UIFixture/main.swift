@@ -1,7 +1,6 @@
 import AppKit
 import CoreGraphics
 import CoreText
-import VisionKit
 
 _ = NSApplication.shared
 
@@ -306,7 +305,8 @@ do {
     other.close()
 }
 
-// MARK: - Pinned image live text layer
+
+// MARK: - Pinned image text layer
 
 do {
     let source = makeImage(width: 400, height: 240)
@@ -315,18 +315,68 @@ do {
         pointSize: CGSize(width: 200, height: 120),
         screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)
     )
-    let hosts = pin.contentView?.allSubviewsRecursively.compactMap { $0 as? LiveTextOverlayHost } ?? []
-    checkEqual(hosts.count, 1, "pin hosts exactly one live text layer")
-    if let host = hosts.first {
-        check(!host.isReady, "live text layer stays empty until the user hovers")
-        check(!host.hasSelection, "no text selection before analysis")
-        checkEqual(
-            host.hitTest(CGPoint(x: 100, y: 60)).map { String(describing: type(of: $0)) },
-            nil,
-            "without analysis every click falls through to the pin drag"
-        )
+    let overlays = pin.contentView?.allSubviewsRecursively.compactMap { $0 as? PinTextOverlayView } ?? []
+    checkEqual(overlays.count, 1, "pin hosts exactly one text layer")
+    guard let overlay = overlays.first else {
+        check(false, "pin text layer")
+        exit(1)
     }
+    check(!overlay.hasSelection, "no text selection before recognition")
+    checkEqual(
+        overlay.hitTest(CGPoint(x: 100, y: 60)).map { String(describing: type(of: $0)) },
+        nil,
+        "without a model every click falls through to the pin drag"
+    )
     check(pin.image === source, "text layer never replaces the pinned bitmap")
+
+    func makeLine(_ text: String, rect: CGRect) -> RecognizedTextLine {
+        RecognizedTextLine(text: text, rect: rect) { index in
+            guard index >= 0, index < text.count else { return nil }
+            return CGRect(x: rect.minX + CGFloat(index) * 10, y: rect.minY, width: 10, height: rect.height)
+        }
+    }
+    let model = TextSelectionModel(lines: [
+        makeLine("abc", rect: CGRect(x: 10, y: 60, width: 30, height: 14)),
+        makeLine("def", rect: CGRect(x: 10, y: 30, width: 30, height: 14))
+    ])
+    overlay.setModel(model)
+    check(overlay.isReady, "model makes the text layer interactive")
+    checkEqual(
+        overlay.hitTest(CGPoint(x: 12, y: 65)).map { String(describing: type(of: $0)) },
+        "PinTextOverlayView",
+        "clicks over text go to the text layer"
+    )
+    checkEqual(overlay.hitTest(CGPoint(x: 150, y: 100)), nil, "clicks off text still drag the pin")
+
+    func send(_ type: NSEvent.EventType, at point: CGPoint) {
+        guard let event = NSEvent.mouseEvent(
+            with: type,
+            location: point,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: pin.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ) else { return }
+        switch type {
+        case .leftMouseDown: overlay.mouseDown(with: event)
+        case .leftMouseDragged: overlay.mouseDragged(with: event)
+        case .leftMouseUp: overlay.mouseUp(with: event)
+        default: break
+        }
+    }
+
+    send(.leftMouseDown, at: CGPoint(x: 12, y: 65))
+    send(.leftMouseDragged, at: CGPoint(x: 32, y: 65))
+    send(.leftMouseUp, at: CGPoint(x: 32, y: 65))
+    check(overlay.hasSelection, "dragging over text creates a selection")
+    checkEqual(overlay.selectedText(), "ab", "selection covers the dragged characters")
+
+    let pasteboard = NSPasteboard(name: NSPasteboard.Name("com.shaobt.superfinder.uitest.text"))
+    check(ScreenshotPasteboard.copy(text: overlay.selectedText() ?? "", to: pasteboard), "selected text can be copied")
+    checkEqual(pasteboard.string(forType: .string), "ab", "clipboard holds the selected text")
 
     if let tracking = pin.contentView as? PinTrackingView {
         let menu = tracking.makeContextMenu()
@@ -336,8 +386,8 @@ do {
         check(titles.contains("复制贴图"), "pin menu keeps copying the image")
         check(titles.contains("识别结果…"), "pin menu exposes the proofreading panel")
         check(
-            menu.items.first { $0.title == "复制选中文本" }?.isEnabled == false,
-            "copy-selected-text is disabled while nothing is selected"
+            menu.items.first { $0.title == "复制选中文本" }?.isEnabled == true,
+            "copy-selected-text is enabled while text is selected"
         )
         checkEqual(
             menu.items.first { $0.title == "复制贴图" }?.keyEquivalent,
@@ -349,40 +399,76 @@ do {
     }
 }
 
-// MARK: - Live text end to end (VisionKit)
+// MARK: - Recognition end to end
 
-if ImageAnalyzer.isSupported {
-    let textImage = makeTextImage(width: 400, height: 80, text: "你好 SuperFinder 文字选择")
-    let pin = PinnedImageWindow(
-        image: textImage,
-        pointSize: CGSize(width: 200, height: 40),
-        screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)
-    )
-    pin.contentView?.layoutSubtreeIfNeeded()
-    pin.ensureTextAnalysis()
+do {
+    let textImage = makeTextImage(width: 300, height: 80, text: "你好 SuperFinder")
+    let pointSize = CGSize(width: 300, height: 80)
 
-    var host = pin.contentView?.allSubviewsRecursively.compactMap { $0 as? LiveTextOverlayHost }.first
-    let deadline = Date().addingTimeInterval(20)
-    while Date() < deadline, host?.isReady != true {
-        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
-        host = pin.contentView?.allSubviewsRecursively.compactMap { $0 as? LiveTextOverlayHost }.first
+    let semaphore = DispatchSemaphore(value: 0)
+    var recognized: TextSelectionModel?
+    Task.detached {
+        recognized = await TextRecognitionService.shared.recognize(textImage, pointSize: pointSize)
+        semaphore.signal()
     }
-    check(host?.isReady == true, "live text analyses a pinned bitmap")
-    if let host {
-        check((host.allText ?? "").contains("SuperFinder"), "transcript contains the rendered text")
-        check(host.hasText(at: CGPoint(x: 80, y: 20)), "text hit testing matches the bitmap geometry")
-        check(!host.hasText(at: CGPoint(x: 80, y: 2)), "empty area is not clickable text")
+    _ = semaphore.wait(timeout: .now() + 30)
 
-        NSPasteboard.general.clearContents()
-        pin.copyAllText()
-        checkEqual(
-            NSPasteboard.general.string(forType: .string)?.contains("SuperFinder"),
-            true,
-            "copy-all puts the transcript on the clipboard"
+    check(recognized != nil, "Vision recognises text in a bitmap")
+    check((recognized?.transcript ?? "").contains("SuperFinder"), "transcript contains the rendered text")
+    if let line = recognized?.lines.first {
+        check(!line.text.isEmpty, "recognised line carries text")
+        check(line.characterRect(0) != nil, "character boxes are available for selection")
+        check(
+            recognized?.lineIndex(at: CGPoint(x: line.rect.midX, y: line.rect.midY)) != nil,
+            "the recognised line is hit-testable at its own centre"
         )
+    } else {
+        check(false, "recognised lines")
     }
-} else {
-    check(true, "live text unsupported; menu entries stay disabled")
+
+    let pin = PinnedImageWindow(image: textImage, pointSize: pointSize, screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900))
+    guard let overlay = pin.contentView?.allSubviewsRecursively.compactMap({ $0 as? PinTextOverlayView }).first else {
+        check(false, "pin text layer")
+        exit(1)
+    }
+    pin.ensureTextRecognition()
+    let deadline = Date().addingTimeInterval(30)
+    while Date() < deadline, !overlay.isReady {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+    }
+    check(overlay.isReady, "pin recognition finishes")
+
+    if let model = overlay.model, let line = model.lines.first {
+        func send(_ type: NSEvent.EventType, at point: CGPoint) {
+            guard let event = NSEvent.mouseEvent(
+                with: type,
+                location: point,
+                modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: pin.windowNumber,
+                context: nil,
+                eventNumber: 0,
+                clickCount: 1,
+                pressure: 1
+            ) else { return }
+            switch type {
+            case .leftMouseDown: overlay.mouseDown(with: event)
+            case .leftMouseDragged: overlay.mouseDragged(with: event)
+            case .leftMouseUp: overlay.mouseUp(with: event)
+            default: break
+            }
+        }
+        let y = line.rect.midY
+        send(.leftMouseDown, at: CGPoint(x: line.rect.minX + 2, y: y))
+        send(.leftMouseDragged, at: CGPoint(x: line.rect.maxX - 2, y: y))
+        send(.leftMouseUp, at: CGPoint(x: line.rect.maxX - 2, y: y))
+        check(overlay.hasSelection, "dragging a recognised line selects text")
+        let selected = overlay.selectedText() ?? ""
+        check(!selected.isEmpty, "selection produces text")
+        check(line.text.contains(selected) || selected.contains("SuperFinder"), "selected text belongs to the line")
+    } else {
+        check(false, "pin text model")
+    }
 }
 
 print("")

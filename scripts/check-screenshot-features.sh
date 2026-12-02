@@ -66,27 +66,34 @@ if awk '/override func performKeyEquivalent/,/^    }$/' "$PIN" | grep -q 'copySe
   fail "贴图 ⌘C 被改成了复制文字"
 fi
 
-# Live Text is an overlay: the bitmap must never be re-rendered for text.
-if ! grep -q 'ImageAnalysisOverlayView' Sources/Screenshot/UI/LiveTextOverlayHost.swift; then
-  fail "贴图文字层没有使用系统实况文本覆盖层"
+# The text layer draws its own highlight and uses one geometry model for the
+# cursor, hit testing and the selection, so they can never disagree.
+TEXT_MODEL="Sources/Screenshot/Core/TextSelectionModel.swift"
+TEXT_VIEW="Sources/Screenshot/UI/PinTextOverlayView.swift"
+if [[ ! -f "$TEXT_MODEL" || ! -f "$TEXT_VIEW" ]]; then
+  fail "缺少贴图选字的几何模型或覆盖层"
 fi
-if ! grep -q 'hasText(at:' Sources/Screenshot/UI/LiveTextOverlayHost.swift; then
-  fail "文字覆盖层缺少文字命中判断"
+if ! grep -q 'func resetCursorRects' "$TEXT_VIEW" || ! grep -q 'cursor: .iBeam' "$TEXT_VIEW"; then
+  fail "文字覆盖层没有用同一份几何设置 I-beam 光标"
 fi
-if ! grep -q 'NSApp.currentEvent' Sources/Screenshot/UI/LiveTextOverlayHost.swift; then
-  fail "文字覆盖层没有为右键放行贴图菜单"
+if ! grep -q 'func hitTest' "$TEXT_VIEW" || ! grep -q 'lineIndex(at:' "$TEXT_VIEW"; then
+  fail "文字覆盖层没有用同一份几何做命中判断"
 fi
-if grep -n 'Timer\|CADisplayLink\|CVDisplayLink' Sources/Screenshot/UI/LiveTextOverlayHost.swift Sources/Screenshot/Service/LiveTextAnalysisService.swift >/dev/null 2>&1; then
+if ! grep -q 'TextRecognitionService.shared.recognize' Sources/Screenshot/UI/PinnedImageWindow.swift; then
+  fail "贴图文字没有使用本地 Vision 识别"
+fi
+if ! grep -q 'Vision ' scripts/build.sh; then
+  fail "构建脚本没有链接 Vision"
+fi
+if grep -n 'Timer\|CADisplayLink\|CVDisplayLink' "$TEXT_VIEW" Sources/Screenshot/Service/TextRecognitionService.swift PinnedImageWindow.swift >/dev/null 2>&1; then
   fail "文字识别引入了定时器/轮询"
 fi
-if ! grep -q 'LiveTextPolicy.shouldStartTextSelection' "$CONTROLLER"; then
-  fail "编辑界面没有按工具/命中判断开始选字"
+# The screenshot editor keeps its original tool set; text selection is pin-only.
+if grep -q 'case selectText' Sources/Screenshot/UI/CaptureHUD.swift; then
+  fail "截图编辑界面仍在提供选字工具"
 fi
-if ! grep -q 'VisionKit' scripts/build.sh; then
-  fail "构建脚本没有链接 VisionKit"
-fi
-if ! grep -q 'case selectText' Sources/Screenshot/UI/CaptureHUD.swift; then
-  fail "编辑界面缺少「选字」工具"
+if grep -q '复制选中文本' Sources/Screenshot/UI/CaptureToolbar.swift; then
+  fail "截图工具栏仍在提供文字复制按钮"
 fi
 if ! grep -q 'performKeyEquivalent' "$PIN"; then
   fail "贴图缺少 ⌘C 快捷键处理"

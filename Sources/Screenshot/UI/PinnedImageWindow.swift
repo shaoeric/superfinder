@@ -2,7 +2,6 @@ import AppKit
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
-import VisionKit
 
 final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     private(set) var image: CGImage?
@@ -12,11 +11,10 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     private let imageLayer = CALayer()
     private let closeButton = NSButton()
     private let trackingView: PinTrackingView
-    private let textHost = LiveTextOverlayHost()
-    private var textAnalysis: ImageAnalysis?
+    private let textOverlay = PinTextOverlayView()
     private var textTask: Task<Void, Never>?
-    private var textAnalysisRequested = false
-    private var pendingTextAction: ((ImageAnalysis?) -> Void)?
+    private var textRecognitionRequested = false
+    private var pendingTextAction: ((TextSelectionModel?) -> Void)?
     var onClose: (() -> Void)?
     var onShowToolbar: (() -> Void)?
 
@@ -59,17 +57,24 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
 
         // Sits above the bitmap and below the close button. It only receives
         // mouse events over recognised text, so dragging the pin and clicking
-        // the close button keep working everywhere else.
-        textHost.frame = trackingView.bounds
-        textHost.autoresizingMask = [.width, .height]
-        trackingView.addSubview(textHost)
+        // the close button keep working everywhere else. The cursor comes from
+        // this view's cursor rects, which use exactly the same geometry as hit
+        // testing and the highlight.
+        textOverlay.frame = trackingView.bounds
+        textOverlay.autoresizingMask = [.width, .height]
+        trackingView.addSubview(textOverlay)
 
         trackingView.onMouseEntered = { [weak self] in
             self?.closeButton.isHidden = false
-            self?.ensureTextAnalysis()
+            self?.ensureTextRecognition()
         }
         trackingView.onMouseExited = { [weak self] in self?.closeButton.isHidden = true }
-        trackingView.onMouseMoved = { [weak self] point in self?.handleMouseMoved(at: point) }
+        trackingView.cursorProvider = { [weak self] point in
+            guard let self, let model = self.textOverlay.model, model.lineIndex(at: point) != nil else {
+                return .arrow
+            }
+            return .iBeam
+        }
         trackingView.onCopy = { [weak self] in self?.copyToPasteboard() }
         trackingView.onShowToolbar = { [weak self] in self?.onShowToolbar?() }
 
@@ -100,7 +105,7 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     /// Replaces the displayed bitmap after the pin has been edited again.
     /// The top-left corner stays fixed when the crop size changes.
     func update(image: CGImage, pointSize: CGSize, editingSession: PinEditingSession? = nil) {
-        resetTextAnalysis()
+        resetTextRecognition()
         self.image = image
         self.imageData = nil
         self.displaySize = pointSize
@@ -140,80 +145,63 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
 
     // MARK: - Text selection
 
-    var hasTextSelection: Bool { textHost.hasSelection }
+    var hasTextSelection: Bool { textOverlay.hasSelection }
 
     /// Escape clears a text selection first; only a second Escape closes the
     /// pin, so an accidental selection never throws the image away.
     func handleEscape() {
-        switch LiveTextPolicy.pinEscapeAction(hasSelection: textHost.hasSelection) {
+        switch LiveTextPolicy.pinEscapeAction(hasSelection: textOverlay.hasSelection) {
         case .clearSelection:
-            textHost.clearSelection()
+            textOverlay.clearSelection()
         default:
             close()
         }
     }
 
-    private func handleMouseMoved(at point: CGPoint) {
-        ensureTextAnalysis()
-        guard textHost.isReady else {
-            NSCursor.arrow.set()
-            return
-        }
-        if textHost.hasText(at: point) {
-            NSCursor.iBeam.set()
-        } else {
-            NSCursor.arrow.set()
-        }
-    }
-
-    /// Runs Live Text once for this bitmap. Hovering is the only trigger, so a
-    /// pin that is never touched never pays for OCR.
-    func ensureTextAnalysis() {
-        guard LiveTextAnalysisService.shared.isSupported else { return }
-        guard !textAnalysisRequested else { return }
+    /// Recognises the bitmap once. Hovering is the only trigger, so a pin that
+    /// is never touched never pays for OCR.
+    func ensureTextRecognition() {
+        guard !textRecognitionRequested else { return }
         guard let image else { return }
-        textAnalysisRequested = true
+        textRecognitionRequested = true
+        let pointSize = displaySize
         textTask = Task { [weak self] in
-            let analysis = await LiveTextAnalysisService.shared.analyze(image)
+            let model = await TextRecognitionService.shared.recognize(image, pointSize: pointSize)
             guard !Task.isCancelled, let self else { return }
-            self.applyTextAnalysis(analysis)
+            self.applyTextModel(model)
         }
     }
 
-    private func resetTextAnalysis() {
+    private func resetTextRecognition() {
         textTask?.cancel()
         textTask = nil
-        textAnalysisRequested = false
+        textRecognitionRequested = false
         pendingTextAction = nil
-        textAnalysis = nil
-        textHost.setAnalysis(nil)
+        textOverlay.setModel(nil)
     }
 
-    private func applyTextAnalysis(_ analysis: ImageAnalysis?) {
-        textAnalysis = analysis
-        textHost.setAnalysis(analysis)
+    private func applyTextModel(_ model: TextSelectionModel?) {
+        textOverlay.setModel(model)
         let action = pendingTextAction
         pendingTextAction = nil
-        action?(analysis)
+        action?(model)
     }
 
-    private func withTextAnalysis(_ body: @escaping (ImageAnalysis?) -> Void) {
-        if let textAnalysis {
-            body(textAnalysis)
+    private func withTextModel(_ body: @escaping (TextSelectionModel?) -> Void) {
+        if let model = textOverlay.model {
+            body(model)
             return
         }
-        guard LiveTextAnalysisService.shared.isSupported else {
+        if textRecognitionRequested {
             body(nil)
             return
         }
         pendingTextAction = body
-        ensureTextAnalysis()
+        ensureTextRecognition()
     }
 
-    /// Copies the selected substring when the system exposes it (macOS 14+),
-    /// otherwise falls back to the whole recognised text.
     func copySelectedText() {
-        if let selected = textHost.selectedText() {
+        if let selected = textOverlay.selectedText() {
             copy(text: selected, label: "已复制选中文本")
             return
         }
@@ -221,9 +209,9 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     }
 
     func copyAllText() {
-        withTextAnalysis { [weak self] analysis in
+        withTextModel { [weak self] model in
             guard let self else { return }
-            guard let text = analysis?.transcript, !text.isEmpty else {
+            guard let text = model?.transcript, !text.isEmpty else {
                 ScreenshotToast.shared.show(
                     "没有识别到文字",
                     near: self.frame,
@@ -236,10 +224,10 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     }
 
     func showTextPanel() {
-        withTextAnalysis { [weak self] analysis in
+        withTextModel { [weak self] model in
             guard let self else { return }
             TextRecognitionPanel.shared.present(
-                text: analysis?.transcript ?? "",
+                text: model?.transcript ?? "",
                 near: self.frame,
                 on: self.screen,
                 onCopy: { [weak self] text in
@@ -283,7 +271,7 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         orderOut(nil)
         // Drop the heavy backing data immediately, even if AppKit retains the
         // window object briefly. Pins are memory-only and never persisted.
-        resetTextAnalysis()
+        resetTextRecognition()
         imageLayer.contents = nil
         image = nil
         imageData = nil
@@ -325,7 +313,9 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
 final class PinTrackingView: NSView {
     var onMouseEntered: (() -> Void)?
     var onMouseExited: (() -> Void)?
-    var onMouseMoved: ((CGPoint) -> Void)?
+    /// Cursor for a point in this view's coordinates; uses the same text model
+    /// as hit testing, so the I-beam never appears anywhere selection fails.
+    var cursorProvider: ((CGPoint) -> NSCursor)?
     var onCopy: (() -> Void)?
     var onShowToolbar: (() -> Void)?
     private var trackingAreaRef: NSTrackingArea?
@@ -350,10 +340,6 @@ final class PinTrackingView: NSView {
         )
         addTrackingArea(area)
         trackingAreaRef = area
-    }
-
-    override func mouseMoved(with event: NSEvent) {
-        onMouseMoved?(convert(event.locationInWindow, from: nil))
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -407,6 +393,11 @@ final class PinTrackingView: NSView {
         return super.performKeyEquivalent(with: event)
     }
 
+    override func mouseMoved(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        (cursorProvider?(point) ?? .arrow).set()
+    }
+
     override func mouseEntered(with event: NSEvent) {
         onMouseEntered?()
     }
@@ -416,7 +407,7 @@ final class PinTrackingView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
-        (window as? PinnedImageWindow)?.ensureTextAnalysis()
+        (window as? PinnedImageWindow)?.ensureTextRecognition()
         NSMenu.popUpContextMenu(makeContextMenu(), with: event, for: self)
     }
 
@@ -425,7 +416,6 @@ final class PinTrackingView: NSView {
     func makeContextMenu() -> NSMenu {
         let pin = window as? PinnedImageWindow
         let state = LiveTextPolicy.pinMenuState(
-            isSupported: LiveTextAnalysisService.shared.isSupported,
             hasSelection: pin?.hasTextSelection ?? false
         )
 
