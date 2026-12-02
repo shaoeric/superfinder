@@ -902,6 +902,115 @@ do {
     )
 }
 
+// MARK: - Live Text decisions
+
+do {
+    let selection = CGRect(x: 10, y: 10, width: 100, height: 50)
+
+    check(
+        LiveTextPolicy.shouldStartTextSelection(
+            isEditing: true,
+            textToolActive: true,
+            point: CGPoint(x: 50, y: 30),
+            selectionRect: selection,
+            hasText: true
+        ),
+        "text tool selects text inside the selection"
+    )
+    check(
+        !LiveTextPolicy.shouldStartTextSelection(
+            isEditing: true,
+            textToolActive: false,
+            point: CGPoint(x: 50, y: 30),
+            selectionRect: selection,
+            hasText: true
+        ),
+        "other tools keep dragging instead of selecting text"
+    )
+    check(
+        !LiveTextPolicy.shouldStartTextSelection(
+            isEditing: true,
+            textToolActive: true,
+            point: CGPoint(x: 50, y: 30),
+            selectionRect: selection,
+            hasText: false
+        ),
+        "clicks that miss text do not start a text selection"
+    )
+    check(
+        !LiveTextPolicy.shouldStartTextSelection(
+            isEditing: true,
+            textToolActive: true,
+            point: CGPoint(x: 400, y: 400),
+            selectionRect: selection,
+            hasText: true
+        ),
+        "clicks outside the selection never select text"
+    )
+    check(
+        !LiveTextPolicy.shouldStartTextSelection(
+            isEditing: false,
+            textToolActive: true,
+            point: CGPoint(x: 50, y: 30),
+            selectionRect: selection,
+            hasText: true
+        ),
+        "text selection is limited to the editing state"
+    )
+
+    checkEqual(LiveTextPolicy.pinEscapeAction(hasSelection: true), .clearSelection, "Esc clears a pin text selection first")
+    checkEqual(LiveTextPolicy.pinEscapeAction(hasSelection: false), .closePin, "Esc closes the pin when nothing is selected")
+    checkEqual(
+        LiveTextPolicy.editorEscapeAction(hasSelection: true, textToolActive: true),
+        .clearSelection,
+        "Esc clears the editor text selection first"
+    )
+    checkEqual(
+        LiveTextPolicy.editorEscapeAction(hasSelection: false, textToolActive: true),
+        .leaveTextTool,
+        "Esc leaves the text tool after the selection is cleared"
+    )
+    checkEqual(
+        LiveTextPolicy.editorEscapeAction(hasSelection: false, textToolActive: false),
+        .cancelSession,
+        "Esc still cancels the screenshot outside text mode"
+    )
+
+    let enabled = LiveTextPolicy.pinMenuState(isSupported: true, hasSelection: true)
+    check(enabled.copySelectionEnabled, "copy-selection is enabled with a selection")
+    check(enabled.copyAllEnabled && enabled.panelEnabled, "copy-all and panel stay available")
+    let noSelection = LiveTextPolicy.pinMenuState(isSupported: true, hasSelection: false)
+    check(!noSelection.copySelectionEnabled, "copy-selection is disabled without a selection")
+    let unsupported = LiveTextPolicy.pinMenuState(isSupported: false, hasSelection: true)
+    check(
+        !unsupported.copySelectionEnabled && !unsupported.copyAllEnabled && !unsupported.panelEnabled,
+        "every text entry is disabled when Live Text is unsupported"
+    )
+
+    checkEqual(
+        LiveTextPolicy.copySource(hasSelection: true, selectedTextAvailable: true),
+        .selection,
+        "macOS 14 copies the selection"
+    )
+    checkEqual(
+        LiveTextPolicy.copySource(hasSelection: true, selectedTextAvailable: false),
+        .allText,
+        "macOS 13 falls back to the full transcript"
+    )
+    checkEqual(
+        LiveTextPolicy.copySource(hasSelection: false, selectedTextAvailable: true),
+        .allText,
+        "no selection copies everything"
+    )
+}
+
+do {
+    let pasteboard = NSPasteboard(name: NSPasteboard.Name("com.shaobt.superfinder.livetext.tests"))
+    check(ScreenshotPasteboard.copy(text: "你好 SuperFinder", to: pasteboard), "text is written to the pasteboard")
+    checkEqual(pasteboard.string(forType: .string), "你好 SuperFinder", "pasteboard keeps the recognised text")
+    check(!ScreenshotPasteboard.copy(text: "", to: pasteboard), "empty text is not copied")
+}
+
 // MARK: - Summary
 
 try? fileManager.removeItem(at: root)

@@ -7,6 +7,7 @@ enum CaptureTool: String, CaseIterable {
     case line
     case text
     case eraser
+    case selectText
 
     var displayName: String {
         switch self {
@@ -15,6 +16,7 @@ enum CaptureTool: String, CaseIterable {
         case .line: return "线段"
         case .text: return "文本标注（点击画面输入）"
         case .eraser: return "橡皮擦"
+        case .selectText: return "选字（悬停文字可拖选复制）"
         }
     }
 
@@ -25,6 +27,7 @@ enum CaptureTool: String, CaseIterable {
         case .line: return "line.diagonal"
         case .text: return "textbox"
         case .eraser: return "eraser"
+        case .selectText: return "character.cursor.ibeam"
         }
     }
 

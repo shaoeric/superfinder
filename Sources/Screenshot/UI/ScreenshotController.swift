@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+import VisionKit
 import os
 
 final class ScreenshotController {
@@ -59,6 +60,10 @@ final class ScreenshotController {
     private var hoveredID: UUID?
     private var sessionScreenSignature: String = ""
     private var mouseScreenLocal: CGPoint = .zero
+    private var textAnalysis: ImageAnalysis?
+    private var textAnalysisRect: CGRect?
+    private var textTask: Task<Void, Never>?
+    private var pendingTextAction: ((ImageAnalysis?) -> Void)?
 
     var isActive: Bool { state != .idle }
 
@@ -167,6 +172,7 @@ final class ScreenshotController {
         } else {
             document?.onChange = nil
         }
+        resetTextAnalysis()
         document = nil
         captured = nil
         selection = nil
@@ -327,6 +333,9 @@ final class ScreenshotController {
             updateHUDColor()
         case .editing:
             window.showCrosshair(at: nil)
+            if tool == .selectText {
+                ensureTextAnalysis()
+            }
             updateHover(at: local)
             updateBrushCursor(at: local)
             updateHUDColor()
@@ -416,6 +425,12 @@ final class ScreenshotController {
 
         if event.type == .leftMouseDown {
             guard let activeOverlay, event.window === activeOverlay else { return event }
+            if shouldStartTextSelection(event: event, overlay: activeOverlay) {
+                // Hand the event to the Live Text overlay; the screenshot
+                // state machine (selection drag, annotation drawing) is not
+                // involved at all.
+                return event
+            }
             handleMouseDown(event)
             return nil
         }
@@ -481,6 +496,10 @@ final class ScreenshotController {
         }
 
         switch tool {
+        case .selectText:
+            // Clicks that miss text are ignored in text mode so the selection
+            // never jumps while the user is selecting characters.
+            return
         case .pointer:
             handlePointerDown(
                 screenLocal: local,
@@ -948,6 +967,11 @@ final class ScreenshotController {
     }
 
     private func updateCursor(at point: CGPoint) {
+        if tool == .selectText {
+            let overText = activeOverlay?.hasText(atScreenLocal: point) ?? false
+            activeOverlay?.desiredCursor = overText ? .iBeam : .arrow
+            return
+        }
         guard let document, let selection else {
             activeOverlay?.desiredCursor = .crosshair
             return
@@ -959,6 +983,8 @@ final class ScreenshotController {
             cursor = .crosshair
         case .rectangle, .line, .text:
             cursor = .crosshair
+        case .selectText:
+            cursor = .arrow
         case .pointer:
             if let selected = document.selectedAnnotation {
                 if let rotation = selected.rotationHandlePoint(),
@@ -1060,6 +1086,9 @@ final class ScreenshotController {
             toolbar.onFontSizeChanged = { [weak self] size in self?.applyFontSize(size) }
             toolbar.onEraserSizeChanged = { [weak self] size in self?.applyEraserSize(size) }
             toolbar.onEraserShapeChanged = { [weak self] shape in self?.applyEraserShape(shape) }
+            toolbar.onCopySelectedText = { [weak self] in self?.copyTextSelection() }
+            toolbar.onCopyAllText = { [weak self] in self?.copyAllText() }
+            toolbar.onShowTextPanel = { [weak self] in self?.showTextPanel() }
             self.toolbar = toolbar
         }
         if textEditor == nil { textEditor = TextEditorPanel() }
@@ -1088,6 +1117,10 @@ final class ScreenshotController {
     private func selectTool(_ newTool: CaptureTool) {
         if textEditor?.isVisible == true { textEditor?.commitNow() }
         tool = newTool
+        activeOverlay?.setTextToolActive(newTool == .selectText)
+        if newTool == .selectText {
+            ensureTextAnalysis()
+        }
         document?.setSelected(nil)
         hoveredID = nil
         activeOverlay?.updateTool(tool)
@@ -1208,7 +1241,17 @@ final class ScreenshotController {
         let key = event.keyCode
 
         if key == 53 {
-            cancelSession()
+            switch LiveTextPolicy.editorEscapeAction(
+                hasSelection: activeOverlay?.hasTextSelection ?? false,
+                textToolActive: tool == .selectText
+            ) {
+            case .clearSelection:
+                activeOverlay?.clearTextSelection()
+            case .leaveTextTool:
+                selectTool(.pointer)
+            default:
+                cancelSession()
+            }
             return true
         }
 
@@ -1246,6 +1289,7 @@ final class ScreenshotController {
             case "l": selectTool(.line); return true
             case "t": selectTool(.text); return true
             case "e": selectTool(.eraser); return true
+            case "s": selectTool(.selectText); return true
             case "c":
                 // Plain C is the color-picker shortcut outside text entry.
                 // The text editor handles C itself because key events return
@@ -1288,7 +1332,7 @@ final class ScreenshotController {
         case .eraser:
             defaults.eraserSize = max(4, min(120, defaults.eraserSize + step))
             updateBrushCursor(at: mouseScreenLocal)
-        case .pointer:
+        case .pointer, .selectText:
             return
         }
         refreshToolbar()
@@ -1416,6 +1460,112 @@ final class ScreenshotController {
             }
         }
         statusBar?.showTransientTooltip("已复制到剪贴板")
+    }
+
+    // MARK: - Live text
+
+    private func shouldStartTextSelection(event: NSEvent, overlay: CaptureOverlayWindow) -> Bool {
+        guard let local = screenLocalPoint(of: event), let selection else { return false }
+        return LiveTextPolicy.shouldStartTextSelection(
+            isEditing: state == .editing,
+            textToolActive: tool == .selectText,
+            point: local,
+            selectionRect: selection.rect,
+            hasText: overlay.hasText(atScreenLocal: local)
+        )
+    }
+
+    /// Analyses the current selection crop once. Cached by selection rect so
+    /// moving the pointer across the same selection never re-runs OCR.
+    private func ensureTextAnalysis() {
+        guard state == .editing, tool == .selectText, let selection, let captured else { return }
+        guard LiveTextAnalysisService.shared.isSupported else { return }
+        let rect = selection.rect
+        if textAnalysisRect == rect, textAnalysis != nil || textTask != nil { return }
+        textTask?.cancel()
+        textAnalysisRect = rect
+        textAnalysis = nil
+        pendingTextAction = nil
+        activeOverlay?.setTextAnalysis(nil)
+        guard let crop = captured.croppedImage(forScreenRect: rect) else { return }
+        textTask = Task {
+            let analysis = await LiveTextAnalysisService.shared.analyze(crop)
+            await MainActor.run {
+                guard !Task.isCancelled, self.selection?.rect == rect else { return }
+                self.textTask = nil
+                self.textAnalysis = analysis
+                self.activeOverlay?.setTextAnalysis(analysis)
+                let action = self.pendingTextAction
+                self.pendingTextAction = nil
+                action?(analysis)
+            }
+        }
+    }
+
+    private func resetTextAnalysis() {
+        textTask?.cancel()
+        textTask = nil
+        textAnalysisRect = nil
+        textAnalysis = nil
+        pendingTextAction = nil
+    }
+
+    private func withTextAnalysis(_ body: @escaping (ImageAnalysis?) -> Void) {
+        if let textAnalysis {
+            body(textAnalysis)
+            return
+        }
+        guard LiveTextAnalysisService.shared.isSupported else {
+            body(nil)
+            return
+        }
+        pendingTextAction = body
+        ensureTextAnalysis()
+    }
+
+    private func copyTextSelection() {
+        if let text = activeOverlay?.selectedText(), !text.isEmpty {
+            copyText(text, label: "已复制选中文本")
+            return
+        }
+        copyAllText()
+    }
+
+    private func copyAllText() {
+        withTextAnalysis { [weak self] analysis in
+            guard let self else { return }
+            guard let text = analysis?.transcript, !text.isEmpty else {
+                self.showSelectionToast("没有识别到文字")
+                return
+            }
+            self.copyText(text, label: "已复制全部文本")
+        }
+    }
+
+    private func showTextPanel() {
+        withTextAnalysis { [weak self] analysis in
+            guard let self, let screen = self.activeScreen, let selection = self.selection else { return }
+            let frame = CGRect(
+                x: screen.frame.minX + selection.rect.minX,
+                y: screen.frame.maxY - selection.rect.maxY,
+                width: selection.rect.width,
+                height: selection.rect.height
+            )
+            TextRecognitionPanel.shared.present(
+                text: analysis?.transcript ?? "",
+                near: frame,
+                on: screen,
+                onCopy: { [weak self] text in
+                    self?.copyText(text, label: "已复制文字")
+                }
+            )
+        }
+    }
+
+    private func copyText(_ text: String, label: String) {
+        guard ScreenshotPasteboard.copy(text: text) else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        showSelectionToast("\(label)（\(text.count) 字）")
     }
 
     private func showCopyToast() {

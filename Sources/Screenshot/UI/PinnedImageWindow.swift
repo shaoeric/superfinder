@@ -2,6 +2,7 @@ import AppKit
 import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
+import VisionKit
 
 final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     private(set) var image: CGImage?
@@ -11,6 +12,11 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     private let imageLayer = CALayer()
     private let closeButton = NSButton()
     private let trackingView: PinTrackingView
+    private let textHost = LiveTextOverlayHost()
+    private var textAnalysis: ImageAnalysis?
+    private var textTask: Task<Void, Never>?
+    private var textAnalysisRequested = false
+    private var pendingTextAction: ((ImageAnalysis?) -> Void)?
     var onClose: (() -> Void)?
     var onShowToolbar: (() -> Void)?
 
@@ -50,8 +56,20 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         imageLayer.cornerRadius = 2
         imageLayer.masksToBounds = true
         trackingView.layer?.addSublayer(imageLayer)
-        trackingView.onMouseEntered = { [weak self] in self?.closeButton.isHidden = false }
+
+        // Sits above the bitmap and below the close button. It only receives
+        // mouse events over recognised text, so dragging the pin and clicking
+        // the close button keep working everywhere else.
+        textHost.frame = trackingView.bounds
+        textHost.autoresizingMask = [.width, .height]
+        trackingView.addSubview(textHost)
+
+        trackingView.onMouseEntered = { [weak self] in
+            self?.closeButton.isHidden = false
+            self?.ensureTextAnalysis()
+        }
         trackingView.onMouseExited = { [weak self] in self?.closeButton.isHidden = true }
+        trackingView.onMouseMoved = { [weak self] point in self?.handleMouseMoved(at: point) }
         trackingView.onCopy = { [weak self] in self?.copyToPasteboard() }
         trackingView.onShowToolbar = { [weak self] in self?.onShowToolbar?() }
 
@@ -82,6 +100,7 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     /// Replaces the displayed bitmap after the pin has been edited again.
     /// The top-left corner stays fixed when the crop size changes.
     func update(image: CGImage, pointSize: CGSize, editingSession: PinEditingSession? = nil) {
+        resetTextAnalysis()
         self.image = image
         self.imageData = nil
         self.displaySize = pointSize
@@ -119,6 +138,127 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         makeFirstResponder(trackingView)
     }
 
+    // MARK: - Text selection
+
+    var hasTextSelection: Bool { textHost.hasSelection }
+
+    /// Escape clears a text selection first; only a second Escape closes the
+    /// pin, so an accidental selection never throws the image away.
+    func handleEscape() {
+        switch LiveTextPolicy.pinEscapeAction(hasSelection: textHost.hasSelection) {
+        case .clearSelection:
+            textHost.clearSelection()
+        default:
+            close()
+        }
+    }
+
+    private func handleMouseMoved(at point: CGPoint) {
+        ensureTextAnalysis()
+        guard textHost.isReady else {
+            NSCursor.arrow.set()
+            return
+        }
+        if textHost.hasText(at: point) {
+            NSCursor.iBeam.set()
+        } else {
+            NSCursor.arrow.set()
+        }
+    }
+
+    /// Runs Live Text once for this bitmap. Hovering is the only trigger, so a
+    /// pin that is never touched never pays for OCR.
+    func ensureTextAnalysis() {
+        guard LiveTextAnalysisService.shared.isSupported else { return }
+        guard !textAnalysisRequested else { return }
+        guard let image else { return }
+        textAnalysisRequested = true
+        textTask = Task { [weak self] in
+            let analysis = await LiveTextAnalysisService.shared.analyze(image)
+            guard !Task.isCancelled, let self else { return }
+            self.applyTextAnalysis(analysis)
+        }
+    }
+
+    private func resetTextAnalysis() {
+        textTask?.cancel()
+        textTask = nil
+        textAnalysisRequested = false
+        pendingTextAction = nil
+        textAnalysis = nil
+        textHost.setAnalysis(nil)
+    }
+
+    private func applyTextAnalysis(_ analysis: ImageAnalysis?) {
+        textAnalysis = analysis
+        textHost.setAnalysis(analysis)
+        let action = pendingTextAction
+        pendingTextAction = nil
+        action?(analysis)
+    }
+
+    private func withTextAnalysis(_ body: @escaping (ImageAnalysis?) -> Void) {
+        if let textAnalysis {
+            body(textAnalysis)
+            return
+        }
+        guard LiveTextAnalysisService.shared.isSupported else {
+            body(nil)
+            return
+        }
+        pendingTextAction = body
+        ensureTextAnalysis()
+    }
+
+    /// Copies the selected substring when the system exposes it (macOS 14+),
+    /// otherwise falls back to the whole recognised text.
+    func copySelectedText() {
+        if let selected = textHost.selectedText() {
+            copy(text: selected, label: "已复制选中文本")
+            return
+        }
+        copyAllText()
+    }
+
+    func copyAllText() {
+        withTextAnalysis { [weak self] analysis in
+            guard let self else { return }
+            guard let text = analysis?.transcript, !text.isEmpty else {
+                ScreenshotToast.shared.show(
+                    "没有识别到文字",
+                    near: self.frame,
+                    on: self.screen ?? NSScreen.main
+                )
+                return
+            }
+            self.copy(text: text, label: "已复制全部文本")
+        }
+    }
+
+    func showTextPanel() {
+        withTextAnalysis { [weak self] analysis in
+            guard let self else { return }
+            TextRecognitionPanel.shared.present(
+                text: analysis?.transcript ?? "",
+                near: self.frame,
+                on: self.screen,
+                onCopy: { [weak self] text in
+                    self?.copy(text: text, label: "已复制文字")
+                }
+            )
+        }
+    }
+
+    private func copy(text: String, label: String) {
+        guard ScreenshotPasteboard.copy(text: text) else { return }
+        NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
+        ScreenshotToast.shared.show(
+            "\(label)（\(text.count) 字）",
+            near: frame,
+            on: screen ?? NSScreen.main
+        )
+    }
+
     func compressAndHide() {
         guard let image else {
             orderOut(nil)
@@ -143,6 +283,7 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         orderOut(nil)
         // Drop the heavy backing data immediately, even if AppKit retains the
         // window object briefly. Pins are memory-only and never persisted.
+        resetTextAnalysis()
         imageLayer.contents = nil
         image = nil
         imageData = nil
@@ -184,6 +325,7 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
 final class PinTrackingView: NSView {
     var onMouseEntered: (() -> Void)?
     var onMouseExited: (() -> Void)?
+    var onMouseMoved: ((CGPoint) -> Void)?
     var onCopy: (() -> Void)?
     var onShowToolbar: (() -> Void)?
     private var trackingAreaRef: NSTrackingArea?
@@ -202,12 +344,16 @@ final class PinTrackingView: NSView {
         if let trackingAreaRef { removeTrackingArea(trackingAreaRef) }
         let area = NSTrackingArea(
             rect: .zero,
-            options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+            options: [.mouseEnteredAndExited, .mouseMoved, .activeAlways, .inVisibleRect],
             owner: self,
             userInfo: nil
         )
         addTrackingArea(area)
         trackingAreaRef = area
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        onMouseMoved?(convert(event.locationInWindow, from: nil))
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -237,7 +383,7 @@ final class PinTrackingView: NSView {
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 {
-            (window as? PinnedImageWindow)?.close()
+            (window as? PinnedImageWindow)?.handleEscape()
             return
         }
         let isCopy = event.keyCode == 8 || event.charactersIgnoringModifiers?.lowercased() == "c"
@@ -249,7 +395,7 @@ final class PinTrackingView: NSView {
     }
 
     override func cancelOperation(_ sender: Any?) {
-        (window as? PinnedImageWindow)?.close()
+        (window as? PinnedImageWindow)?.handleEscape()
     }
 
     override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -270,14 +416,51 @@ final class PinTrackingView: NSView {
     }
 
     override func rightMouseDown(with event: NSEvent) {
+        (window as? PinnedImageWindow)?.ensureTextAnalysis()
+        NSMenu.popUpContextMenu(makeContextMenu(), with: event, for: self)
+    }
+
+    /// Built on demand so tests can inspect the entries without popping a
+    /// modal menu.
+    func makeContextMenu() -> NSMenu {
+        let pin = window as? PinnedImageWindow
+        let state = LiveTextPolicy.pinMenuState(
+            isSupported: LiveTextAnalysisService.shared.isSupported,
+            hasSelection: pin?.hasTextSelection ?? false
+        )
+
         let menu = NSMenu()
+        menu.autoenablesItems = false
+
         let toolbar = NSMenuItem(title: "显示工具条", action: #selector(showToolbarMenuAction), keyEquivalent: "")
         toolbar.target = self
         menu.addItem(toolbar)
+        menu.addItem(.separator())
 
-        let copy = NSMenuItem(title: "复制图片", action: #selector(copyMenuAction), keyEquivalent: "c")
+        let copySelection = NSMenuItem(
+            title: "复制选中文本",
+            action: #selector(copyTextSelectionMenuAction),
+            keyEquivalent: ""
+        )
+        copySelection.target = self
+        copySelection.isEnabled = state.copySelectionEnabled
+        menu.addItem(copySelection)
+
+        let copyAll = NSMenuItem(title: "复制全部文本", action: #selector(copyAllTextMenuAction), keyEquivalent: "")
+        copyAll.target = self
+        copyAll.isEnabled = state.copyAllEnabled
+        menu.addItem(copyAll)
+
+        // ⌘C always copies the pinned image, never the text.
+        let copy = NSMenuItem(title: "复制贴图", action: #selector(copyMenuAction), keyEquivalent: "c")
         copy.target = self
         menu.addItem(copy)
+        menu.addItem(.separator())
+
+        let panel = NSMenuItem(title: "识别结果…", action: #selector(showTextPanelMenuAction), keyEquivalent: "")
+        panel.target = self
+        panel.isEnabled = state.panelEnabled
+        menu.addItem(panel)
         menu.addItem(.separator())
 
         let save = NSMenuItem(title: "保存贴图…", action: #selector(saveMenuAction), keyEquivalent: "")
@@ -287,7 +470,7 @@ final class PinTrackingView: NSView {
         let close = NSMenuItem(title: "关闭贴图", action: #selector(closeMenuAction), keyEquivalent: "")
         close.target = self
         menu.addItem(close)
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        return menu
     }
 
     @objc private func showToolbarMenuAction() {
@@ -296,6 +479,18 @@ final class PinTrackingView: NSView {
 
     @objc private func copyMenuAction() {
         onCopy?()
+    }
+
+    @objc private func copyTextSelectionMenuAction() {
+        (window as? PinnedImageWindow)?.copySelectedText()
+    }
+
+    @objc private func copyAllTextMenuAction() {
+        (window as? PinnedImageWindow)?.copyAllText()
+    }
+
+    @objc private func showTextPanelMenuAction() {
+        (window as? PinnedImageWindow)?.showTextPanel()
     }
 
     @objc private func closeMenuAction() {

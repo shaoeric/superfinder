@@ -22,6 +22,15 @@ enum ScreenshotPasteboard {
         return pasteboard.writeObjects([item])
     }
 
+    /// Copies recognised text. Returns false for empty input so callers can
+    /// report "没有识别到文字" instead of silently clearing the clipboard.
+    @discardableResult
+    static func copy(text: String, to pasteboard: NSPasteboard = .general) -> Bool {
+        guard !text.isEmpty else { return false }
+        pasteboard.clearContents()
+        return pasteboard.setString(text, forType: .string)
+    }
+
     static func pngData(for image: CGImage) -> Data? {
         let data = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(

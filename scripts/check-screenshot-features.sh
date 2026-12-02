@@ -51,8 +51,42 @@ fi
 if ! grep -q '显示工具条' "$PIN"; then
   fail "贴图右键菜单缺少「显示工具条」"
 fi
-if ! grep -q '复制图片' "$PIN"; then
-  fail "贴图右键菜单缺少「复制图片」"
+if ! grep -q '复制贴图' "$PIN"; then
+  fail "贴图右键菜单缺少「复制贴图」"
+fi
+
+# Text copy lives in the context menu only: ⌘C must keep copying the bitmap.
+if ! grep -q '复制选中文本' "$PIN" || ! grep -q '复制全部文本' "$PIN" || ! grep -q '识别结果' "$PIN"; then
+  fail "贴图右键菜单缺少选中文本/全部文本/识别结果"
+fi
+if ! awk '/override func performKeyEquivalent/,/^    }$/' "$PIN" | grep -q 'onCopy?()'; then
+  fail "贴图 ⌘C 没有保持复制图片"
+fi
+if awk '/override func performKeyEquivalent/,/^    }$/' "$PIN" | grep -q 'copySelectedText\|copyAllText'; then
+  fail "贴图 ⌘C 被改成了复制文字"
+fi
+
+# Live Text is an overlay: the bitmap must never be re-rendered for text.
+if ! grep -q 'ImageAnalysisOverlayView' Sources/Screenshot/UI/LiveTextOverlayHost.swift; then
+  fail "贴图文字层没有使用系统实况文本覆盖层"
+fi
+if ! grep -q 'hasText(at:' Sources/Screenshot/UI/LiveTextOverlayHost.swift; then
+  fail "文字覆盖层缺少文字命中判断"
+fi
+if ! grep -q 'NSApp.currentEvent' Sources/Screenshot/UI/LiveTextOverlayHost.swift; then
+  fail "文字覆盖层没有为右键放行贴图菜单"
+fi
+if grep -n 'Timer\|CADisplayLink\|CVDisplayLink' Sources/Screenshot/UI/LiveTextOverlayHost.swift Sources/Screenshot/Service/LiveTextAnalysisService.swift >/dev/null 2>&1; then
+  fail "文字识别引入了定时器/轮询"
+fi
+if ! grep -q 'LiveTextPolicy.shouldStartTextSelection' "$CONTROLLER"; then
+  fail "编辑界面没有按工具/命中判断开始选字"
+fi
+if ! grep -q 'VisionKit' scripts/build.sh; then
+  fail "构建脚本没有链接 VisionKit"
+fi
+if ! grep -q 'case selectText' Sources/Screenshot/UI/CaptureHUD.swift; then
+  fail "编辑界面缺少「选字」工具"
 fi
 if ! grep -q 'performKeyEquivalent' "$PIN"; then
   fail "贴图缺少 ⌘C 快捷键处理"

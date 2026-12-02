@@ -1,5 +1,7 @@
 import AppKit
 import CoreGraphics
+import CoreText
+import VisionKit
 
 _ = NSApplication.shared
 
@@ -26,6 +28,33 @@ extension NSView {
     var allSubviewsRecursively: [NSView] {
         subviews + subviews.flatMap(\.allSubviewsRecursively)
     }
+}
+
+func makeTextImage(width: Int, height: Int, text: String) -> CGImage {
+    let scale = 2
+    let space = CGColorSpace(name: CGColorSpace.sRGB)!
+    let context = CGContext(
+        data: nil,
+        width: width * scale,
+        height: height * scale,
+        bitsPerComponent: 8,
+        bytesPerRow: 0,
+        space: space,
+        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+    )!
+    context.setFillColor(CGColor(gray: 1, alpha: 1))
+    context.fill(CGRect(x: 0, y: 0, width: width * scale, height: height * scale))
+    context.scaleBy(x: CGFloat(scale), y: CGFloat(scale))
+    let attributes: [NSAttributedString.Key: Any] = [
+        .font: NSFont.systemFont(ofSize: 22),
+        .foregroundColor: NSColor.black
+    ]
+    let line = CTLineCreateWithAttributedString(
+        NSAttributedString(string: text, attributes: attributes)
+    )
+    context.textPosition = CGPoint(x: 10, y: CGFloat(height) / 2 - 8)
+    CTLineDraw(line, context)
+    return context.makeImage()!
 }
 
 func makeImage(width: Int, height: Int) -> CGImage {
@@ -275,6 +304,85 @@ do {
     check(pin.editingSession == nil, "closed pin releases its editing session")
     check(other.image != nil && other.editingSession != nil, "closing one pin leaves other pins intact")
     other.close()
+}
+
+// MARK: - Pinned image live text layer
+
+do {
+    let source = makeImage(width: 400, height: 240)
+    let pin = PinnedImageWindow(
+        image: source,
+        pointSize: CGSize(width: 200, height: 120),
+        screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)
+    )
+    let hosts = pin.contentView?.allSubviewsRecursively.compactMap { $0 as? LiveTextOverlayHost } ?? []
+    checkEqual(hosts.count, 1, "pin hosts exactly one live text layer")
+    if let host = hosts.first {
+        check(!host.isReady, "live text layer stays empty until the user hovers")
+        check(!host.hasSelection, "no text selection before analysis")
+        checkEqual(
+            host.hitTest(CGPoint(x: 100, y: 60)).map { String(describing: type(of: $0)) },
+            nil,
+            "without analysis every click falls through to the pin drag"
+        )
+    }
+    check(pin.image === source, "text layer never replaces the pinned bitmap")
+
+    if let tracking = pin.contentView as? PinTrackingView {
+        let menu = tracking.makeContextMenu()
+        let titles = menu.items.map(\.title)
+        check(titles.contains("复制选中文本"), "pin menu exposes copy-selected-text")
+        check(titles.contains("复制全部文本"), "pin menu exposes copy-all-text")
+        check(titles.contains("复制贴图"), "pin menu keeps copying the image")
+        check(titles.contains("识别结果…"), "pin menu exposes the proofreading panel")
+        check(
+            menu.items.first { $0.title == "复制选中文本" }?.isEnabled == false,
+            "copy-selected-text is disabled while nothing is selected"
+        )
+        checkEqual(
+            menu.items.first { $0.title == "复制贴图" }?.keyEquivalent,
+            "c",
+            "⌘C still copies the pinned image"
+        )
+    } else {
+        check(false, "pin content view is a PinTrackingView")
+    }
+}
+
+// MARK: - Live text end to end (VisionKit)
+
+if ImageAnalyzer.isSupported {
+    let textImage = makeTextImage(width: 400, height: 80, text: "你好 SuperFinder 文字选择")
+    let pin = PinnedImageWindow(
+        image: textImage,
+        pointSize: CGSize(width: 200, height: 40),
+        screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)
+    )
+    pin.contentView?.layoutSubtreeIfNeeded()
+    pin.ensureTextAnalysis()
+
+    var host = pin.contentView?.allSubviewsRecursively.compactMap { $0 as? LiveTextOverlayHost }.first
+    let deadline = Date().addingTimeInterval(20)
+    while Date() < deadline, host?.isReady != true {
+        RunLoop.current.run(mode: .default, before: Date().addingTimeInterval(0.05))
+        host = pin.contentView?.allSubviewsRecursively.compactMap { $0 as? LiveTextOverlayHost }.first
+    }
+    check(host?.isReady == true, "live text analyses a pinned bitmap")
+    if let host {
+        check((host.allText ?? "").contains("SuperFinder"), "transcript contains the rendered text")
+        check(host.hasText(at: CGPoint(x: 80, y: 20)), "text hit testing matches the bitmap geometry")
+        check(!host.hasText(at: CGPoint(x: 80, y: 2)), "empty area is not clickable text")
+
+        NSPasteboard.general.clearContents()
+        pin.copyAllText()
+        checkEqual(
+            NSPasteboard.general.string(forType: .string)?.contains("SuperFinder"),
+            true,
+            "copy-all puts the transcript on the clipboard"
+        )
+    }
+} else {
+    check(true, "live text unsupported; menu entries stay disabled")
 }
 
 print("")

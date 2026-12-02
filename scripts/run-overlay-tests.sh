@@ -14,8 +14,9 @@ mkdir -p "$BUILD/.module-cache"
 
 "$SWIFTC" -O -sdk "$SDK" -target arm64-apple-macos13.0 -swift-version 5 \
   -module-cache-path "$BUILD/.module-cache" \
-  -framework AppKit -framework QuartzCore \
+  -framework AppKit -framework QuartzCore -framework VisionKit \
   Sources/Screenshot/Core/*.swift \
+  Sources/Screenshot/UI/LiveTextOverlayHost.swift \
   Sources/Screenshot/UI/CaptureHUD.swift \
   Sources/Screenshot/UI/CaptureOverlayWindow.swift \
   Tests/OverlayFixture/main.swift \
