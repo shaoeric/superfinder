@@ -63,14 +63,41 @@ final class TextSelectionModel {
         return best
     }
 
+    /// Character box restricted to its own line.
+    ///
+    /// Vision occasionally returns a box that does not belong to the line — a
+    /// full-width or full-image rectangle for a stray glyph. Unioning those
+    /// produced a highlight that started at the top-left corner and covered
+    /// blank space, so anything outside the line falls back to an even slice of
+    /// the line instead.
+    func characterRect(inLine lineIndex: Int, at character: Int) -> CGRect {
+        guard lines.indices.contains(lineIndex) else { return .zero }
+        let line = lines[lineIndex]
+        let count = CGFloat(max(1, line.text.count))
+        let clampedIndex = CGFloat(max(0, min(character, line.text.count)))
+        let fallback = CGRect(
+            x: line.rect.minX + line.rect.width * clampedIndex / count,
+            y: line.rect.minY,
+            width: max(1, line.rect.width / count),
+            height: line.rect.height
+        )
+        guard let raw = line.characterRect(character), raw.width > 0.5, raw.height > 0.5 else {
+            return fallback
+        }
+        let tolerance = max(2, line.rect.height * 0.5)
+        let allowed = line.rect.insetBy(dx: -tolerance, dy: -tolerance)
+        guard allowed.contains(raw) else { return fallback }
+        let clamped = raw.intersection(line.rect.insetBy(dx: -2, dy: -2))
+        return clamped.isNull || clamped.width < 0.5 ? fallback : clamped
+    }
+
     func characterIndex(inLine lineIndex: Int, at point: CGPoint) -> Int {
         guard lines.indices.contains(lineIndex) else { return 0 }
-        let line = lines[lineIndex]
-        let count = line.text.count
+        let count = lines[lineIndex].text.count
         guard count > 0 else { return 0 }
         var result = 0
         for index in 0..<count {
-            guard let rect = line.characterRect(index) else { continue }
+            let rect = characterRect(inLine: lineIndex, at: index)
             if point.x < rect.midX { return index }
             result = index + 1
         }
@@ -100,10 +127,13 @@ final class TextSelectionModel {
             guard upper > lower else { continue }
             var union: CGRect?
             for index in lower..<upper {
-                guard let rect = line.characterRect(index) else { continue }
+                let rect = characterRect(inLine: lineIndex, at: index)
                 union = union.map { $0.union(rect) } ?? rect
             }
-            if let union { rects.append(union) }
+            if let union {
+                // Never let a highlight escape its own line.
+                rects.append(union.intersection(line.rect.insetBy(dx: -2, dy: -2)))
+            }
         }
         return rects
     }

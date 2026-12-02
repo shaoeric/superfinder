@@ -956,6 +956,27 @@ do {
     checkEqual(model.clampedLineIndex(at: CGPoint(x: 0, y: -900)), 1, "dragging below the text clamps to the last line")
 }
 
+do {
+    // A character box that does not belong to its line used to stretch the
+    // highlight to the top-left corner of the pin.
+    let lineRect = CGRect(x: 10, y: 50, width: 60, height: 10)
+    let line = RecognizedTextLine(text: "abcdef", rect: lineRect) { index in
+        if index == 3 { return CGRect(x: 0, y: 0, width: 900, height: 600) }
+        return CGRect(x: 10 + CGFloat(index) * 10, y: 50, width: 10, height: 10)
+    }
+    let model = TextSelectionModel(lines: [line])
+    let range = TextSelectionRange(startLine: 0, startCharacter: 0, endLine: 0, endCharacter: 6)
+    let rects = model.selectionRects(range)
+    checkEqual(rects.count, 1, "one line produces one highlight rect")
+    if let rect = rects.first {
+        check(rect.width <= lineRect.width + 4, "a rogue character box does not stretch the highlight")
+        check(rect.minX >= lineRect.minX - 2, "the highlight never starts left of the line")
+        check(rect.minY >= lineRect.minY - 2 && rect.maxY <= lineRect.maxY + 2, "the highlight stays on its line")
+    }
+    let rogue = model.characterRect(inLine: 0, at: 3)
+    check(rogue.width <= lineRect.width / 3 + 2, "a rogue box falls back to a proportional slice")
+}
+
 // MARK: - Pinned text menu
 
 do {

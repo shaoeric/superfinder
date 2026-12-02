@@ -47,7 +47,8 @@ final class TextRecognitionService {
                 y: box.minY * pointSize.height,
                 width: box.width * pointSize.width,
                 height: box.height * pointSize.height
-            )
+            ).intersection(CGRect(origin: .zero, size: pointSize))
+            guard rect.width > 1, rect.height > 1 else { continue }
 
             let line = RecognizedTextLine(text: text, rect: rect) { index in
                 guard index >= 0, index < text.count else { return nil }
