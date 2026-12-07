@@ -126,6 +126,32 @@ if ! grep -q 'performKeyEquivalent' "$PIN"; then
   fail "贴图缺少 ⌘C 快捷键处理"
 fi
 
+# Pinned images zoom with the wheel. Zoom only changes the window/layer
+# geometry: the bitmap stays the same CGImage, so a round trip cannot resample
+# it and 100% stays pixel-for-pixel.
+if [[ ! -f Sources/Screenshot/Core/PinZoom.swift ]]; then
+  fail "缺少贴图缩放计算"
+fi
+if ! grep -q 'static func windowSize' Sources/Screenshot/Core/PinZoom.swift; then
+  fail "贴图缩放没有把窗口尺寸对齐到整点"
+fi
+if ! grep -q 'override func scrollWheel' "$PIN" || ! grep -q 'override func magnify' "$PIN"; then
+  fail "贴图没有滚轮/捏合缩放"
+fi
+if ! grep -qF 'imageLayer.frame = CGRect(origin: .zero, size: imageDisplaySize)' "$PIN"; then
+  fail "贴图缩放把位图拉伸到窗口，100% 不再逐像素"
+fi
+if ! grep -qF 'size: PinZoom.windowSize(for: pointSize, zoom: 1)' "$PIN"; then
+  fail "新贴图没有对齐到精确点尺寸"
+fi
+ZOOM_BODY="$(awk '/func setZoomScale/,/^    }$/' "$PIN")$(awk '/private func applyZoomGeometry/,/^    }$/' "$PIN")"
+if grep -q 'NSImage\|NSBitmapImageRep\|CGContext\|resized' <<<"$ZOOM_BODY"; then
+  fail "贴图缩放重绘了位图，来回缩放会累积损失"
+fi
+if ! grep -q 'imagePoint(convert(event.locationInWindow' "$TEXT_VIEW"; then
+  fail "缩放后选字没有换算鼠标坐标"
+fi
+
 # Text tool must draw the Latin letter T, never a localized text glyph.
 if ! grep -q 'enum TextToolIcon' "$TOOLBAR" || ! grep -q 'path.lineWidth = 1.5' "$TOOLBAR"; then
   fail "文本工具没有使用自绘的拉丁字母 T"

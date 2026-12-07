@@ -10,7 +10,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         target: nil,
         action: nil
     )
-    private let versionLabel = NSTextField(labelWithString: "版本 1.5.4 · 本地自签名证书")
+    private let versionLabel = NSTextField(labelWithString: "版本 1.5.5 · 本地自签名证书")
     private let screenRecordingLabel = NSTextField(labelWithString: "")
 
     var onStartScreenshot: (() -> Void)?

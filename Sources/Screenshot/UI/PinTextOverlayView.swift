@@ -10,6 +10,17 @@ final class PinTextOverlayView: NSView {
     private(set) var selection: TextSelectionRange?
     private var dragAnchor: (line: Int, character: Int)?
 
+    /// Points per image point. The model stays in the image's natural
+    /// coordinates, so scaling happens in exactly two places: incoming mouse
+    /// points are divided, drawn rects are multiplied.
+    var zoomScale: CGFloat = 1 {
+        didSet {
+            guard zoomScale != oldValue else { return }
+            needsDisplay = true
+            window?.invalidateCursorRects(for: self)
+        }
+    }
+
     override var isFlipped: Bool { false }
 
     /// Selection never takes keyboard focus. ⌘C and Esc must keep flowing to
@@ -54,9 +65,32 @@ final class PinTextOverlayView: NSView {
 
     // MARK: - Hit testing
 
+    /// Converts a point in this view into the model's image coordinates.
+    private func imagePoint(_ point: CGPoint) -> CGPoint {
+        guard zoomScale > 0, zoomScale != 1 else { return point }
+        return CGPoint(x: point.x / zoomScale, y: point.y / zoomScale)
+    }
+
+    /// Converts an image rect into this view's drawing coordinates.
+    private func viewRect(_ rect: CGRect) -> CGRect {
+        guard zoomScale != 1 else { return rect }
+        return CGRect(
+            x: rect.minX * zoomScale,
+            y: rect.minY * zoomScale,
+            width: rect.width * zoomScale,
+            height: rect.height * zoomScale
+        )
+    }
+
+    /// Where the pin decides between the arrow and the I-beam cursor.
+    func isOverText(_ point: CGPoint) -> Bool {
+        guard let model else { return false }
+        return model.lineIndex(at: imagePoint(point)) != nil
+    }
+
     override func hitTest(_ point: NSPoint) -> NSView? {
         guard let model, let superview else { return nil }
-        let local = convert(point, from: superview)
+        let local = imagePoint(convert(point, from: superview))
         return model.lineIndex(at: local) != nil ? self : nil
     }
 
@@ -65,7 +99,7 @@ final class PinTextOverlayView: NSView {
         guard let model else { return }
         for line in model.lines {
             let box = line.rect.insetBy(dx: -TextSelectionModel.hitInset.width, dy: -TextSelectionModel.hitInset.height)
-            addCursorRect(box, cursor: .iBeam)
+            addCursorRect(viewRect(box), cursor: .iBeam)
         }
     }
 
@@ -77,7 +111,7 @@ final class PinTextOverlayView: NSView {
         if let host = superview {
             window?.makeFirstResponder(host)
         }
-        let point = convert(event.locationInWindow, from: nil)
+        let point = imagePoint(convert(event.locationInWindow, from: nil))
         guard let lineIndex = model.lineIndex(at: point) else { return }
         let character = model.characterIndex(inLine: lineIndex, at: point)
 
@@ -106,7 +140,7 @@ final class PinTextOverlayView: NSView {
 
     override func mouseDragged(with event: NSEvent) {
         guard let model, let anchor = dragAnchor else { return }
-        let point = convert(event.locationInWindow, from: nil)
+        let point = imagePoint(convert(event.locationInWindow, from: nil))
         let lineIndex = model.lineIndex(at: point) ?? model.clampedLineIndex(at: point)
         let character = model.characterIndex(inLine: lineIndex, at: point)
         selection = model.makeRange(
@@ -130,7 +164,7 @@ final class PinTextOverlayView: NSView {
         for rect in rects {
             // A tiny vertical padding makes one-line selections look like a
             // normal text highlight instead of a hairline.
-            rect.insetBy(dx: -0.5, dy: -1).fill()
+            viewRect(rect).insetBy(dx: -0.5, dy: -1).fill()
         }
     }
 }

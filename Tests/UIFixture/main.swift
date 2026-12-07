@@ -442,6 +442,100 @@ do {
     }
 }
 
+// MARK: - Pin zoom
+
+do {
+    let source = makeImage(width: 400, height: 240)
+    let pin = PinnedImageWindow(
+        image: source,
+        pointSize: CGSize(width: 200, height: 120),
+        screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)
+    )
+    pin.setFrameOrigin(CGPoint(x: 400, y: 400))
+    guard let tracking = pin.contentView as? PinTrackingView,
+          let overlay = pin.contentView?.allSubviewsRecursively.compactMap({ $0 as? PinTextOverlayView }).first else {
+        check(false, "pin exposes its tracking view and text layer")
+        exit(1)
+    }
+
+    checkEqual(pin.zoomScale, 1, "a pin starts at actual size")
+    checkEqual(pin.frame.size, CGSize(width: 200, height: 120), "actual size is the natural point size")
+
+    tracking.handleScrollZoom(delta: 3, precise: false, at: CGPoint(x: 100, y: 60))
+    check(pin.zoomScale > 1, "a wheel scroll zooms the pin in")
+    checkEqual(pin.frame.size, pin.scaledDisplaySize, "the window follows the zoom")
+    checkEqual(overlay.frame.size, pin.frame.size, "the text layer follows the zoom")
+
+    tracking.handleScrollZoom(delta: -3, precise: false, at: CGPoint(x: 100, y: 60))
+    checkEqual(pin.zoomScale, 1, "scrolling back lands on actual size")
+    checkEqual(pin.frame.size, CGSize(width: 200, height: 120), "actual size restores the exact point size")
+    check(pin.image === source, "zooming never replaces the bitmap")
+    checkEqual(pin.displaySize, CGSize(width: 200, height: 120), "zooming leaves the natural size alone")
+
+    // Zoom is anchored on the pointer.
+    pin.setFrameOrigin(CGPoint(x: 400, y: 400))
+    let anchorPoint = CGPoint(x: 30, y: 90)
+    let anchorScreenBefore = CGPoint(x: pin.frame.minX + anchorPoint.x, y: pin.frame.minY + anchorPoint.y)
+    pin.setZoomScale(2, anchor: anchorPoint)
+    checkEqual(pin.zoomScale, 2, "the pin zooms to the requested scale")
+    checkEqual(pin.frame.size, CGSize(width: 400, height: 240), "the window doubles at 200%")
+    let anchorScreenAfter = CGPoint(
+        x: pin.frame.minX + anchorPoint.x * 2,
+        y: pin.frame.minY + anchorPoint.y * 2
+    )
+    checkEqual(anchorScreenAfter, anchorScreenBefore, "the point under the pointer stays put")
+
+    // Text geometry follows the zoom without touching the model.
+    func zoomLine(_ text: String, rect: CGRect) -> RecognizedTextLine {
+        RecognizedTextLine(text: text, rect: rect) { index in
+            guard index >= 0, index < text.count else { return nil }
+            return CGRect(x: rect.minX + CGFloat(index) * 10, y: rect.minY, width: 10, height: rect.height)
+        }
+    }
+    overlay.setModel(TextSelectionModel(lines: [
+        zoomLine("abc", rect: CGRect(x: 10, y: 60, width: 30, height: 14))
+    ]))
+    check(overlay.isOverText(CGPoint(x: 24, y: 130)), "the I-beam follows the zoomed text")
+    check(!overlay.isOverText(CGPoint(x: 12, y: 65)), "natural-size coordinates no longer hit the zoomed text")
+
+    func sendZoomMouse(_ type: NSEvent.EventType, at point: CGPoint) {
+        guard let event = NSEvent.mouseEvent(
+            with: type,
+            location: point,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: pin.windowNumber,
+            context: nil,
+            eventNumber: 0,
+            clickCount: 1,
+            pressure: 1
+        ) else { return }
+        switch type {
+        case .leftMouseDown: overlay.mouseDown(with: event)
+        case .leftMouseDragged: overlay.mouseDragged(with: event)
+        case .leftMouseUp: overlay.mouseUp(with: event)
+        default: break
+        }
+    }
+    sendZoomMouse(.leftMouseDown, at: CGPoint(x: 24, y: 130))
+    sendZoomMouse(.leftMouseDragged, at: CGPoint(x: 64, y: 130))
+    sendZoomMouse(.leftMouseUp, at: CGPoint(x: 64, y: 130))
+    checkEqual(overlay.selectedText(), "ab", "dragging at 200% selects the same characters")
+
+    // Round trip: many zooms in and out must end exactly at actual size and
+    // must never touch the source pixels.
+    pin.setZoomScale(1, anchor: nil)
+    for _ in 0..<6 { pin.zoom(by: 1.25, anchor: CGPoint(x: 20, y: 20)) }
+    check(pin.zoomScale > 3, "repeated zooming reaches the high end")
+    check(pin.image === source, "zooming in does not resample the bitmap")
+    for _ in 0..<6 { pin.zoom(by: 0.8, anchor: CGPoint(x: 20, y: 20)) }
+    checkEqual(pin.zoomScale, 1, "zooming in and out returns to actual size")
+    checkEqual(pin.frame.size, CGSize(width: 200, height: 120), "the round trip restores the exact point size")
+    check(pin.image === source, "the bitmap survives the round trip untouched")
+    check(pin.image?.width == source.width, "the bitmap keeps its pixel width")
+    check(pin.image?.height == source.height, "the bitmap keeps its pixel height")
+}
+
 // MARK: - Recognition end to end
 
 do {

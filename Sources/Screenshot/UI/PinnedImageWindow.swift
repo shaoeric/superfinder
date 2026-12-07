@@ -7,6 +7,9 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     private(set) var image: CGImage?
     private(set) var imageData: Data?
     private(set) var displaySize: CGSize
+    /// How many points the pin is drawn across per natural point. Zooming only
+    /// changes this number; the bitmap itself is never resized or re-encoded.
+    private(set) var zoomScale: CGFloat = 1
     private(set) var editingSession: PinEditingSession?
     private let imageLayer = CALayer()
     private let closeButton = NSButton()
@@ -31,11 +34,23 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         self.displaySize = pointSize
         self.editingSession = editingSession
         self.trackingView = PinTrackingView(frame: CGRect(origin: .zero, size: pointSize))
+        let origin = Self.initialOrigin(pointSize: pointSize, screenFrame: screenFrame)
         super.init(
-            contentRect: CGRect(origin: Self.initialOrigin(pointSize: pointSize, screenFrame: screenFrame), size: pointSize),
+            contentRect: CGRect(origin: origin, size: pointSize),
             styleMask: [.borderless],
             backing: .buffered,
             defer: false
+        )
+        // A fractional content origin makes AppKit round each frame edge
+        // outward, growing the window by up to a point; the bitmap would then
+        // be stretched to fill it. Re-assert the exact size on a whole-point
+        // origin so a fresh pin is pixel-exact.
+        setFrame(
+            CGRect(
+                origin: CGPoint(x: origin.x.rounded(), y: origin.y.rounded()),
+                size: PinZoom.windowSize(for: pointSize, zoom: 1)
+            ),
+            display: false
         )
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
@@ -54,6 +69,10 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         imageLayer.frame = trackingView.bounds
         imageLayer.contents = image
         imageLayer.contentsGravity = .resize
+        // Mipmapped minification keeps text readable when zoomed out, and both
+        // filters only ever read the source image, so zooming cannot degrade it.
+        imageLayer.minificationFilter = .trilinear
+        imageLayer.magnificationFilter = .linear
         imageLayer.cornerRadius = 2
         imageLayer.masksToBounds = true
         trackingView.layer?.addSublayer(imageLayer)
@@ -73,9 +92,7 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         }
         trackingView.onMouseExited = { [weak self] in self?.closeButton.isHidden = true }
         trackingView.cursorProvider = { [weak self] point in
-            guard let self, let model = self.textOverlay.model, model.lineIndex(at: point) != nil else {
-                return .arrow
-            }
+            guard let self, self.textOverlay.isOverText(point) else { return .arrow }
             return .iBeam
         }
         trackingView.onCopy = { [weak self] in self?.performCopyShortcut() }
@@ -96,6 +113,10 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         closeButton.isHidden = true
         trackingView.addSubview(closeButton)
         contentView = trackingView
+        // The content view assignment can resize the window; re-apply so the
+        // bitmap is drawn at its exact size even when the natural size has a
+        // fractional point (an odd pixel count on a 2x screen).
+        applyZoomGeometry()
     }
 
     required init?(coder: NSCoder) {
@@ -112,6 +133,7 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         self.image = image
         self.imageData = nil
         self.displaySize = pointSize
+        self.zoomScale = 1
         if let editingSession {
             self.editingSession = editingSession
         }
@@ -119,17 +141,89 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
 
         var newFrame = frame
         let topLeft = CGPoint(x: newFrame.minX, y: newFrame.maxY)
-        newFrame.size = pointSize
-        newFrame.origin = CGPoint(x: topLeft.x, y: topLeft.y - pointSize.height)
+        newFrame.size = PinZoom.windowSize(for: pointSize, zoom: 1)
+        newFrame.origin = CGPoint(
+            x: topLeft.x.rounded(),
+            y: (topLeft.y - newFrame.size.height).rounded()
+        )
         if let screen = NSScreen.screens.first(where: { $0.frame.intersects(newFrame) }) ?? NSScreen.main {
             let visible = screen.visibleFrame
-            newFrame.origin.x = min(max(newFrame.origin.x, visible.minX + 4), visible.maxX - pointSize.width - 4)
-            newFrame.origin.y = min(max(newFrame.origin.y, visible.minY + 4), visible.maxY - pointSize.height - 4)
+            newFrame.origin.x = min(max(newFrame.origin.x, visible.minX + 4), visible.maxX - newFrame.width - 4)
+            newFrame.origin.y = min(max(newFrame.origin.y, visible.minY + 4), visible.maxY - newFrame.height - 4)
+            newFrame.origin.x = newFrame.origin.x.rounded()
+            newFrame.origin.y = newFrame.origin.y.rounded()
         }
         setFrame(newFrame, display: true)
-        trackingView.frame = CGRect(origin: .zero, size: pointSize)
-        imageLayer.frame = trackingView.bounds
-        closeButton.frame = CGRect(x: pointSize.width - 24, y: pointSize.height - 24, width: 18, height: 18)
+        applyZoomGeometry()
+    }
+
+    // MARK: - Zoom
+
+    /// The window's content size in points at the current zoom, in whole
+    /// points because AppKit rounds window frames anyway.
+    var scaledDisplaySize: CGSize {
+        PinZoom.windowSize(for: displaySize, zoom: zoomScale)
+    }
+
+    /// The bitmap's exact drawn size at the current zoom. It differs from
+    /// `scaledDisplaySize` only by the sub-point strip that whole-point window
+    /// rounding leaves at the top right; drawing the image at its exact size
+    /// keeps 100% pixel-for-pixel instead of stretching it to fill that strip.
+    var imageDisplaySize: CGSize {
+        CGSize(width: displaySize.width * zoomScale, height: displaySize.height * zoomScale)
+    }
+
+    /// Changes the zoom. `anchor` is a point in this window's content
+    /// coordinates (the pointer, normally) that must keep its screen position.
+    @discardableResult
+    func setZoomScale(_ proposed: CGFloat, anchor: CGPoint? = nil) -> CGFloat {
+        let newScale = PinZoom.normalized(proposed)
+        guard newScale != zoomScale else { return zoomScale }
+
+        let oldSize = scaledDisplaySize
+        let anchorPoint = anchor ?? CGPoint(x: oldSize.width / 2, y: oldSize.height / 2)
+        zoomScale = newScale
+        let newSize = scaledDisplaySize
+        var origin = PinZoom.anchoredOrigin(
+            oldOrigin: frame.origin,
+            oldSize: oldSize,
+            newSize: newSize,
+            anchor: anchorPoint
+        )
+        if let windowScreen = screen ?? NSScreen.main {
+            origin = PinZoom.clampedOrigin(origin, size: newSize, visibleFrame: windowScreen.visibleFrame)
+            // AppKit rounds fractional window origins anyway; doing it here
+            // keeps the anchor math and the real frame in agreement.
+            origin.x = origin.x.rounded()
+            origin.y = origin.y.rounded()
+        }
+        setFrame(CGRect(origin: origin, size: newSize), display: true)
+        applyZoomGeometry()
+        return zoomScale
+    }
+
+    @discardableResult
+    func zoom(by factor: CGFloat, anchor: CGPoint? = nil) -> CGFloat {
+        guard factor.isFinite, factor > 0 else { return zoomScale }
+        return setZoomScale(zoomScale * factor, anchor: anchor)
+    }
+
+    /// Applies the zoom to the subviews. Only point sizes change: the layer
+    /// keeps the original `CGImage` as its contents, so every level is drawn
+    /// from the source pixels and round trips cannot accumulate resampling.
+    private func applyZoomGeometry() {
+        let size = scaledDisplaySize
+        // Implicit animations would stretch the old frame into the new one and
+        // show a smeared intermediate image.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        trackingView.frame = CGRect(origin: .zero, size: size)
+        imageLayer.frame = CGRect(origin: .zero, size: imageDisplaySize)
+        textOverlay.zoomScale = zoomScale
+        CATransaction.commit()
+        closeButton.frame = CGRect(x: size.width - 24, y: size.height - 24, width: 18, height: 18)
+        textOverlay.needsDisplay = true
+        invalidateCursorRects(for: textOverlay)
     }
 
     func copyToPasteboard() {
@@ -425,6 +519,36 @@ final class PinTrackingView: NSView {
 
     override func mouseExited(with event: NSEvent) {
         onMouseExited?()
+    }
+
+    // MARK: - Zoom
+
+    override func scrollWheel(with event: NSEvent) {
+        // Momentum keeps zooming after the fingers stop, which makes the pin
+        // feel like it is running away; the gesture itself already zoomed.
+        guard event.momentumPhase.isEmpty else { return }
+        let delta = event.scrollingDeltaY
+        guard delta != 0 else { return }
+        handleScrollZoom(
+            delta: delta,
+            precise: event.hasPreciseScrollingDeltas,
+            at: convert(event.locationInWindow, from: nil)
+        )
+    }
+
+    /// Split out so the fixture can drive the same math without fabricating a
+    /// scroll event.
+    func handleScrollZoom(delta: CGFloat, precise: Bool, at point: CGPoint) {
+        guard let pin = window as? PinnedImageWindow else { return }
+        pin.zoom(by: PinZoom.factor(scrollingDeltaY: delta, precise: precise), anchor: point)
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard let pin = window as? PinnedImageWindow else { return }
+        pin.zoom(
+            by: 1 + event.magnification,
+            anchor: convert(event.locationInWindow, from: nil)
+        )
     }
 
     override func rightMouseDown(with event: NSEvent) {

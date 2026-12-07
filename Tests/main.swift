@@ -996,6 +996,42 @@ do {
     checkEqual(LiveTextPolicy.pinCopyTarget(hasSelection: false), .image, "⌘C copies the pinned image when nothing is selected")
 }
 
+// MARK: - Pin zoom
+
+do {
+    checkEqual(PinZoom.normalized(2), 2, "zoom keeps an in-range value")
+    checkEqual(PinZoom.normalized(0.01), PinZoom.minimum, "zoom clamps at the low end")
+    checkEqual(PinZoom.normalized(9), PinZoom.maximum, "zoom clamps at the high end")
+    checkEqual(PinZoom.normalized(1.01), 1, "zoom just above actual size snaps to 1")
+    checkEqual(PinZoom.normalized(0.98), 1, "zoom just below actual size snaps to 1")
+    checkEqual(PinZoom.normalized(1.05), 1.05, "zoom outside the snap band is kept")
+
+    check(PinZoom.factor(scrollingDeltaY: 1, precise: false) > 1, "a wheel notch up zooms in")
+    check(PinZoom.factor(scrollingDeltaY: -1, precise: false) < 1, "a wheel notch down zooms out")
+    checkEqual(PinZoom.factor(scrollingDeltaY: 0, precise: false), 1, "an empty wheel delta does nothing")
+    let preciseUp = PinZoom.factor(scrollingDeltaY: 40, precise: true)
+    let preciseDown = PinZoom.factor(scrollingDeltaY: -40, precise: true)
+    check(abs(preciseUp * preciseDown - 1) < 1e-9, "precise scroll deltas are symmetric")
+
+    // Zooming around the pointer must keep the point under it on screen.
+    let anchored = PinZoom.anchoredOrigin(
+        oldOrigin: CGPoint(x: 200, y: 200),
+        oldSize: CGSize(width: 100, height: 60),
+        newSize: CGSize(width: 200, height: 120),
+        anchor: CGPoint(x: 25, y: 30)
+    )
+    checkEqual(anchored, CGPoint(x: 175, y: 170), "the zoom anchor keeps its fraction of the window")
+    checkEqual(anchored.x + 50, 225, "the anchor keeps its screen x")
+    checkEqual(anchored.y + 60, 230, "the anchor keeps its screen y")
+
+    let clamped = PinZoom.clampedOrigin(
+        CGPoint(x: -5000, y: -5000),
+        size: CGSize(width: 100, height: 60),
+        visibleFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)
+    )
+    checkEqual(clamped, CGPoint(x: -52, y: -12), "a zoomed pin keeps 48 points on screen")
+}
+
 // MARK: - Summary
 
 try? fileManager.removeItem(at: root)
