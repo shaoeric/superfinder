@@ -11,7 +11,15 @@ final class PinTextOverlayView: NSView {
     private var dragAnchor: (line: Int, character: Int)?
 
     override var isFlipped: Bool { false }
-    override var acceptsFirstResponder: Bool { true }
+
+    /// Selection never takes keyboard focus. ⌘C and Esc must keep flowing to
+    /// the pin's tracking view, exactly as they do when nothing is selected,
+    /// so making a selection can never change what the shortcuts do.
+    override var acceptsFirstResponder: Bool { false }
+
+    /// A click on text in an inactive pin must start the selection instead of
+    /// being swallowed as the window-activation click.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
     // MARK: - Model
 
@@ -66,7 +74,9 @@ final class PinTextOverlayView: NSView {
     override func mouseDown(with event: NSEvent) {
         guard let model else { return }
         window?.makeKeyAndOrderFront(nil)
-        window?.makeFirstResponder(self)
+        if let host = superview {
+            window?.makeFirstResponder(host)
+        }
         let point = convert(event.locationInWindow, from: nil)
         guard let lineIndex = model.lineIndex(at: point) else { return }
         let character = model.characterIndex(inLine: lineIndex, at: point)
@@ -108,10 +118,6 @@ final class PinTextOverlayView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         dragAnchor = nil
-    }
-
-    override func cancelOperation(_ sender: Any?) {
-        clearSelection()
     }
 
     // MARK: - Drawing

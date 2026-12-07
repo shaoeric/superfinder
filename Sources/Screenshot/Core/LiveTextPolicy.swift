@@ -7,6 +7,12 @@ enum LiveTextEscapeAction: Equatable {
     case closePin
 }
 
+/// What ⌘C puts on the clipboard while a pin is focused.
+enum PinCopyTarget: Equatable {
+    case selectedText
+    case image
+}
+
 /// Which entries of the pinned image menu are available.
 struct PinTextMenuState: Equatable {
     var copySelectionEnabled: Bool
@@ -23,6 +29,13 @@ enum LiveTextPolicy {
     /// closes the pin.
     static func pinEscapeAction(hasSelection: Bool) -> LiveTextEscapeAction {
         hasSelection ? .clearSelection : .closePin
+    }
+
+    /// ⌘C copies selected text when the pin has a selection and the bitmap
+    /// otherwise. The key path and the menu both read this, so the shortcut
+    /// can never disagree with what the menu advertises.
+    static func pinCopyTarget(hasSelection: Bool) -> PinCopyTarget {
+        hasSelection ? .selectedText : .image
     }
 
     /// Copying the whole transcript and opening the proofreading panel are

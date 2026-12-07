@@ -58,16 +58,31 @@ if ! grep -q '复制贴图' "$PIN"; then
   fail "贴图右键菜单缺少「复制贴图」"
 fi
 
-# Text copy lives in the context menu only: ⌘C must keep copying the bitmap.
+# ⌘C copies the selected text when there is one and the bitmap otherwise.
+# Both the key path and the menu read LiveTextPolicy.pinCopyTarget, so the
+# shortcut and the shortcut label can never disagree.
 if ! grep -q '复制选中文本' "$PIN" || ! grep -q '复制全部文本' "$PIN" || ! grep -q '识别结果' "$PIN"; then
   fail "贴图右键菜单缺少选中文本/全部文本/识别结果"
 fi
 PIN_KEY_BODY="$(awk '/override func performKeyEquivalent/,/^    }$/' "$PIN")"
 if ! grep -q 'onCopy?()' <<<"$PIN_KEY_BODY"; then
-  fail "贴图 ⌘C 没有保持复制图片"
+  fail "贴图 ⌘C 没有走统一复制入口"
 fi
-if grep -q 'copySelectedText\|copyAllText' <<<"$PIN_KEY_BODY"; then
-  fail "贴图 ⌘C 被改成了复制文字"
+if ! grep -qF 'onCopy = { [weak self] in self?.performCopyShortcut() }' "$PIN"; then
+  fail "贴图 ⌘C 没有接入复制目标策略"
+fi
+if ! grep -qF 'pinCopyTarget(hasSelection:' Sources/Screenshot/Core/LiveTextPolicy.swift; then
+  fail "缺少 ⌘C 复制文本/图片的目标策略"
+fi
+if ! grep -qF 'pinCopyTarget(hasSelection: textOverlay.hasSelection)' "$PIN"; then
+  fail "贴图 ⌘C 没有按选区选择复制目标"
+fi
+if grep -q '⌘C always copies' "$PIN" Sources/Screenshot/Core/LiveTextPolicy.swift; then
+  fail "贴图仍在假定 ⌘C 只复制图片"
+fi
+# A selection must never fall back to the whole transcript.
+if grep -q 'copyAllText()' <<<"$(awk '/func copySelectedText/,/^    }$/' "$PIN")"; then
+  fail "复制选中文本在没有选区时会退回复制全部文本"
 fi
 
 # The text layer draws its own highlight and uses one geometry model for the
@@ -83,13 +98,21 @@ fi
 if ! grep -q 'func hitTest' "$TEXT_VIEW" || ! grep -q 'lineIndex(at:' "$TEXT_VIEW"; then
   fail "文字覆盖层没有用同一份几何做命中判断"
 fi
+# The text layer must never take keyboard focus, or ⌘C/Esc would stop reaching
+# the pin's tracking view the moment a selection starts.
+if ! grep -q 'override var acceptsFirstResponder: Bool { false }' "$TEXT_VIEW"; then
+  fail "文字覆盖层会抢走键盘焦点，⌘C 可能不再复制选中文本"
+fi
+if ! grep -q 'acceptsFirstMouse' "$TEXT_VIEW"; then
+  fail "非活动贴图上的第一次点字会被吞掉"
+fi
 if ! grep -q 'TextRecognitionService.shared.recognize' Sources/Screenshot/UI/PinnedImageWindow.swift; then
   fail "贴图文字没有使用本地 Vision 识别"
 fi
 if ! grep -q 'Vision ' scripts/build.sh; then
   fail "构建脚本没有链接 Vision"
 fi
-if grep -n 'Timer\|CADisplayLink\|CVDisplayLink' "$TEXT_VIEW" Sources/Screenshot/Service/TextRecognitionService.swift PinnedImageWindow.swift >/dev/null 2>&1; then
+if grep -n 'Timer\|CADisplayLink\|CVDisplayLink' "$TEXT_VIEW" Sources/Screenshot/Service/TextRecognitionService.swift "$PIN" >/dev/null 2>&1; then
   fail "文字识别引入了定时器/轮询"
 fi
 # The screenshot editor keeps its original tool set; text selection is pin-only.

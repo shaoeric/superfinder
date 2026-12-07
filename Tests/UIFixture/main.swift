@@ -246,8 +246,9 @@ do {
         exit(1)
     }
     check(tracking.acceptsFirstMouse(for: nil), "an inactive pin starts dragging on the first click")
-    var copied = false
-    tracking.onCopy = { copied = true }
+    let pinClipboard = NSPasteboard(name: NSPasteboard.Name("com.shaobt.superfinder.uitest.pin"))
+    pinClipboard.clearContents()
+    pin.pasteboard = pinClipboard
     let event = NSEvent.keyEvent(
         with: .keyDown,
         location: .zero,
@@ -262,7 +263,20 @@ do {
     )!
     let handled = tracking.performKeyEquivalent(with: event)
     check(handled, "pin handles ⌘C as a key equivalent")
-    check(copied, "pin routes ⌘C to its copy action")
+    check(pinClipboard.data(forType: .png) != nil, "⌘C without a text selection copies the pinned image")
+    checkEqual(pinClipboard.string(forType: .string), nil, "⌘C without a text selection copies no text")
+
+    let idleMenu = tracking.makeContextMenu()
+    checkEqual(
+        idleMenu.items.first { $0.title == "复制贴图" }?.keyEquivalent,
+        "c",
+        "with nothing selected the menu advertises ⌘C for the image"
+    )
+    checkEqual(
+        idleMenu.items.first { $0.title == "复制选中文本" }?.keyEquivalent,
+        "",
+        "with nothing selected copy-selected-text carries no shortcut"
+    )
 
     pin.setFrameOrigin(CGPoint(x: 300, y: 300))
     let frameBefore = pin.frame
@@ -321,6 +335,8 @@ do {
         check(false, "pin text layer")
         exit(1)
     }
+    check(!overlay.acceptsFirstResponder, "the text layer never steals keyboard focus from the pin")
+    check(overlay.acceptsFirstMouse(for: nil), "the first click on text of an inactive pin starts a selection")
     check(!overlay.hasSelection, "no text selection before recognition")
     checkEqual(
         overlay.hitTest(CGPoint(x: 100, y: 60)).map { String(describing: type(of: $0)) },
@@ -375,6 +391,28 @@ do {
     checkEqual(overlay.selectedText(), "ab", "selection covers the dragged characters")
 
     let pasteboard = NSPasteboard(name: NSPasteboard.Name("com.shaobt.superfinder.uitest.text"))
+    pin.pasteboard = pasteboard
+    if let tracking = pin.contentView as? PinTrackingView,
+       let commandC = NSEvent.keyEvent(
+           with: .keyDown,
+           location: .zero,
+           modifierFlags: [.command],
+           timestamp: 0,
+           windowNumber: pin.windowNumber,
+           context: nil,
+           characters: "c",
+           charactersIgnoringModifiers: "c",
+           isARepeat: false,
+           keyCode: 8
+       ) {
+        pasteboard.clearContents()
+        check(tracking.performKeyEquivalent(with: commandC), "⌘C is handled while text is selected")
+        checkEqual(pasteboard.string(forType: .string), "ab", "⌘C copies the selected text")
+        check(pasteboard.data(forType: .png) == nil, "⌘C with a selection keeps the bitmap off the clipboard")
+    } else {
+        check(false, "pin routes ⌘C through its tracking view")
+    }
+
     check(ScreenshotPasteboard.copy(text: overlay.selectedText() ?? "", to: pasteboard), "selected text can be copied")
     checkEqual(pasteboard.string(forType: .string), "ab", "clipboard holds the selected text")
 
@@ -390,9 +428,14 @@ do {
             "copy-selected-text is enabled while text is selected"
         )
         checkEqual(
-            menu.items.first { $0.title == "复制贴图" }?.keyEquivalent,
+            menu.items.first { $0.title == "复制选中文本" }?.keyEquivalent,
             "c",
-            "⌘C still copies the pinned image"
+            "with a selection the menu advertises ⌘C for the text"
+        )
+        checkEqual(
+            menu.items.first { $0.title == "复制贴图" }?.keyEquivalent,
+            "",
+            "with a selection copy-image loses the ⌘C label"
         )
     } else {
         check(false, "pin content view is a PinTrackingView")
@@ -466,6 +509,33 @@ do {
         let selected = overlay.selectedText() ?? ""
         check(!selected.isEmpty, "selection produces text")
         check(line.text.contains(selected) || selected.contains("SuperFinder"), "selected text belongs to the line")
+
+        // Full path: real OCR result, real drag, real ⌘C, real clipboard.
+        let ocrPasteboard = NSPasteboard(name: NSPasteboard.Name("com.shaobt.superfinder.uitest.ocr"))
+        ocrPasteboard.clearContents()
+        pin.pasteboard = ocrPasteboard
+        if let tracking = pin.contentView as? PinTrackingView,
+           let commandC = NSEvent.keyEvent(
+               with: .keyDown,
+               location: .zero,
+               modifierFlags: [.command],
+               timestamp: 0,
+               windowNumber: pin.windowNumber,
+               context: nil,
+               characters: "c",
+               charactersIgnoringModifiers: "c",
+               isARepeat: false,
+               keyCode: 8
+           ) {
+            check(tracking.performKeyEquivalent(with: commandC), "⌘C is handled on a recognised pin")
+            checkEqual(
+                ocrPasteboard.string(forType: .string),
+                selected,
+                "⌘C copies the recognised selection verbatim"
+            )
+        } else {
+            check(false, "recognised pin exposes its tracking view")
+        }
     } else {
         check(false, "pin text model")
     }

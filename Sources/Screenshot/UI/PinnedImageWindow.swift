@@ -15,6 +15,9 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     private var textTask: Task<Void, Never>?
     private var textRecognitionRequested = false
     private var pendingTextAction: ((TextSelectionModel?) -> Void)?
+    /// Clipboard used by ⌘C and the menu. Injectable so the UI tests can
+    /// verify the real shortcut path without touching the user's clipboard.
+    var pasteboard: NSPasteboard = .general
     var onClose: (() -> Void)?
     var onShowToolbar: (() -> Void)?
 
@@ -75,7 +78,7 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
             }
             return .iBeam
         }
-        trackingView.onCopy = { [weak self] in self?.copyToPasteboard() }
+        trackingView.onCopy = { [weak self] in self?.performCopyShortcut() }
         trackingView.onShowToolbar = { [weak self] in self?.onShowToolbar?() }
 
         closeButton.title = ""
@@ -131,9 +134,21 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
 
     func copyToPasteboard() {
         guard let image else { return }
-        guard ScreenshotPasteboard.copy(image: image) else { return }
+        guard ScreenshotPasteboard.copy(image: image, to: pasteboard) else { return }
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         ScreenshotToast.shared.show("已复制到剪贴板", near: frame, on: screen ?? NSScreen.main)
+    }
+
+    /// ⌘C copies the selected text when the pin has one and the bitmap
+    /// otherwise. The key path and the context menu share this entry point, so
+    /// the shortcut always does exactly what the menu advertises.
+    func performCopyShortcut() {
+        switch LiveTextPolicy.pinCopyTarget(hasSelection: textOverlay.hasSelection) {
+        case .selectedText:
+            copySelectedText()
+        case .image:
+            copyToPasteboard()
+        }
     }
 
     /// Makes the pin the key window and gives its tracking view first responder
@@ -200,12 +215,16 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
         ensureTextRecognition()
     }
 
+    /// Copies exactly what the highlight covers. Without a usable selection
+    /// this never falls back to the whole transcript, because a stray ⌘C must
+    /// not silently put the entire screenshot's text on the clipboard.
     func copySelectedText() {
-        if let selected = textOverlay.selectedText() {
-            copy(text: selected, label: "已复制选中文本")
+        guard let selected = textOverlay.selectedText(),
+              !selected.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            ScreenshotToast.shared.show("没有选中文字", near: frame, on: screen ?? NSScreen.main)
             return
         }
-        copyAllText()
+        copy(text: selected, label: "已复制选中文本")
     }
 
     func copyAllText() {
@@ -238,7 +257,7 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     }
 
     private func copy(text: String, label: String) {
-        guard ScreenshotPasteboard.copy(text: text) else { return }
+        guard ScreenshotPasteboard.copy(text: text, to: pasteboard) else { return }
         NSHapticFeedbackManager.defaultPerformer.perform(.generic, performanceTime: .now)
         ScreenshotToast.shared.show(
             "\(label)（\(text.count) 字）",
@@ -316,6 +335,8 @@ final class PinTrackingView: NSView {
     /// Cursor for a point in this view's coordinates; uses the same text model
     /// as hit testing, so the I-beam never appears anywhere selection fails.
     var cursorProvider: ((CGPoint) -> NSCursor)?
+    /// ⌘C handler. The pin decides between the selected text and the bitmap,
+    /// so this view stays unaware of the text model.
     var onCopy: (() -> Void)?
     var onShowToolbar: (() -> Void)?
     private var trackingAreaRef: NSTrackingArea?
@@ -434,6 +455,10 @@ final class PinTrackingView: NSView {
         )
         copySelection.target = self
         copySelection.isEnabled = state.copySelectionEnabled
+        // The shortcut label follows the same policy as ⌘C itself: it sits
+        // next to the text entry while a selection exists and next to the
+        // image entry otherwise.
+        copySelection.keyEquivalent = state.copySelectionEnabled ? "c" : ""
         menu.addItem(copySelection)
 
         let copyAll = NSMenuItem(title: "复制全部文本", action: #selector(copyAllTextMenuAction), keyEquivalent: "")
@@ -441,8 +466,11 @@ final class PinTrackingView: NSView {
         copyAll.isEnabled = state.copyAllEnabled
         menu.addItem(copyAll)
 
-        // ⌘C always copies the pinned image, never the text.
-        let copy = NSMenuItem(title: "复制贴图", action: #selector(copyMenuAction), keyEquivalent: "c")
+        let copy = NSMenuItem(
+            title: "复制贴图",
+            action: #selector(copyMenuAction),
+            keyEquivalent: state.copySelectionEnabled ? "" : "c"
+        )
         copy.target = self
         menu.addItem(copy)
         menu.addItem(.separator())

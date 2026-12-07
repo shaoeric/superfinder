@@ -990,6 +990,10 @@ do {
     let withoutSelection = LiveTextPolicy.pinMenuState(hasSelection: false)
     check(!withoutSelection.copySelectionEnabled, "copy-selection is disabled without a selection")
     check(withoutSelection.copyAllEnabled && withoutSelection.panelEnabled, "copy-all and the panel stay enabled")
+
+    // ⌘C follows the selection instead of always copying the bitmap.
+    checkEqual(LiveTextPolicy.pinCopyTarget(hasSelection: true), .selectedText, "⌘C copies selected text when there is a selection")
+    checkEqual(LiveTextPolicy.pinCopyTarget(hasSelection: false), .image, "⌘C copies the pinned image when nothing is selected")
 }
 
 // MARK: - Summary
