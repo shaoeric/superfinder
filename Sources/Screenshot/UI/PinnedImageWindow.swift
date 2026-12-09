@@ -23,6 +23,9 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
     var pasteboard: NSPasteboard = .general
     var onClose: (() -> Void)?
     var onShowToolbar: (() -> Void)?
+    /// Called when the pin becomes key. The screenshot controller uses it to
+    /// keep its pin list in back-to-front order for compositing.
+    var onFocus: (() -> Void)?
 
     init(
         image: CGImage,
@@ -378,6 +381,11 @@ final class PinnedImageWindow: NSPanel, NSWindowDelegate {
             imageLayer.contents = decoded
         }
         orderFrontRegardless()
+    }
+
+    override func becomeKey() {
+        super.becomeKey()
+        onFocus?()
     }
 
     override func close() {

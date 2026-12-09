@@ -180,9 +180,16 @@ if ! grep -q 'ScreenshotToast.shared.show' "$CONTROLLER" \
    || ! grep -q 'showCopyToast' "$CONTROLLER"; then
   fail "复制缺少可见提示"
 fi
-if ! grep -q 'ScreenCompositor' "$CONTROLLER" \
-   || ! grep -q 'orderedWindows' "$CONTROLLER"; then
-  fail "新截图没有把已有贴图合成进基础截图"
+COMPOSITE_BODY="$(awk '/private func compositePins/{flag=1} flag{print} flag&&/^    }$/{exit}' "$CONTROLLER")"
+if ! grep -q 'ScreenCompositor.pinOverlays' <<<"$COMPOSITE_BODY" \
+   || ! grep -q 'let placements = pins' <<<"$COMPOSITE_BODY"; then
+  fail "新截图没有把已有贴图（自有 pin 列表）合成进基础截图"
+fi
+if grep -v '^ *//' <<<"$COMPOSITE_BODY" | grep -q 'NSApp.orderedWindows'; then
+  fail "贴图合成依赖 NSApp.orderedWindows，跨屏贴图会从新截图里消失"
+fi
+if ! grep -q 'static func pinOverlays' Sources/Screenshot/Core/ScreenCompositor.swift; then
+  fail "贴图合成缺少可测试的 pinOverlays"
 fi
 
 # Esc closes and frees a focused pin.

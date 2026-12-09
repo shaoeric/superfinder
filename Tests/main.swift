@@ -755,6 +755,45 @@ do {
             check(bottom.2 > 180 && bottom.0 < 100, "pin compositing preserves the base bottom orientation")
         }
     }
+
+    // The app's own pin list is authoritative. Only pins on the captured
+    // screen are used, and their AppKit (bottom-left) frames are flipped into
+    // the capture's top-left local space.
+    let placements: [(frame: CGRect, image: CGImage)] = [
+        (frame: CGRect(x: 10, y: 5, width: 20, height: 10), image: pinImage),
+        (frame: CGRect(x: 200, y: 5, width: 20, height: 10), image: pinImage)
+    ]
+    let overlays = ScreenCompositor.pinOverlays(
+        pins: placements,
+        screenFrame: CGRect(x: 0, y: 0, width: 100, height: 50)
+    )
+    checkEqual(overlays.count, 1, "only pins on the captured screen are composited")
+    checkEqual(
+        overlays.first?.frame,
+        CGRect(x: 10, y: 35, width: 20, height: 10),
+        "a pin frame is flipped into top-left local coordinates"
+    )
+
+    let overlapping = ScreenCompositor.pinOverlays(
+        pins: [
+            (frame: CGRect(x: 0, y: 0, width: 40, height: 20), image: pinImage),
+            (frame: CGRect(x: 10, y: 10, width: 40, height: 20), image: pinImage)
+        ],
+        screenFrame: CGRect(x: 0, y: 0, width: 100, height: 50)
+    )
+    checkEqual(overlapping.count, 2, "overlapping pins are all composited")
+    checkEqual(
+        overlapping.first?.frame,
+        CGRect(x: 0, y: 30, width: 40, height: 20),
+        "pins keep their compositing order"
+    )
+    check(
+        ScreenCompositor.pinOverlays(
+            pins: [(frame: CGRect(x: 0, y: 0, width: 0, height: 20), image: pinImage)],
+            screenFrame: CGRect(x: 0, y: 0, width: 100, height: 50)
+        ).isEmpty,
+        "a zero-width pin is ignored"
+    )
 }
 
 // MARK: - Native Retina composition

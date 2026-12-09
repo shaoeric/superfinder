@@ -1531,6 +1531,11 @@ final class ScreenshotController {
             guard let self, let pin else { return }
             self.beginEditing(pin: pin)
         }
+        pin.onFocus = { [weak self, weak pin] in
+            guard let self, let pin else { return }
+            self.pins.removeAll { $0 === pin }
+            self.pins.append(pin)
+        }
         pins.append(pin)
 
         // Ownership of the capture and annotation document moves to the pin
@@ -1632,22 +1637,14 @@ final class ScreenshotController {
     /// base image ourselves. The new overlay stays above the live pins and the
     /// user can select a pinned image to screenshot it again.
     private func compositePins(into captured: CapturedScreen, on screen: NSScreen) -> CapturedScreen {
-        let orderedPins = NSApp.orderedWindows.compactMap { $0 as? PinnedImageWindow }
-        guard !orderedPins.isEmpty else { return captured }
-
-        var overlays: [ScreenOverlayImage] = []
-        for pin in orderedPins.reversed() where pin.isVisible {
-            guard let image = pin.image else { continue }
-            let frame = pin.frame
-            guard frame.intersects(screen.frame) else { continue }
-            let localFrame = CGRect(
-                x: frame.minX - screen.frame.minX,
-                y: screen.frame.maxY - frame.maxY,
-                width: frame.width,
-                height: frame.height
-            )
-            overlays.append(ScreenOverlayImage(frame: localFrame, image: image))
+        // `pins` is authoritative. NSApp.orderedWindows can omit a floating pin
+        // that lives on another display's Space, which used to make the pin
+        // disappear from the new screenshot.
+        let placements = pins.compactMap { pin -> (frame: CGRect, image: CGImage)? in
+            guard let image = pin.image else { return nil }
+            return (pin.frame, image)
         }
+        let overlays = ScreenCompositor.pinOverlays(pins: placements, screenFrame: screen.frame)
         guard !overlays.isEmpty else { return captured }
         return ScreenCompositor.compositing(captured, overlays: overlays) ?? captured
     }

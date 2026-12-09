@@ -15,6 +15,31 @@ struct ScreenOverlayImage {
 /// again), therefore the pins are drawn into the captured base image instead of
 /// floating above the overlay.
 enum ScreenCompositor {
+    /// Converts visible pin windows into images for the captured screen.
+    ///
+    /// The caller must pass the app's own ordered pin list. Do not enumerate
+    /// `NSApp.orderedWindows`: a floating pin that lives on another display's
+    /// Space is not guaranteed to appear there, which used to leave the pin out
+    /// of the new screenshot completely.
+    static func pinOverlays(
+        pins: [(frame: CGRect, image: CGImage)],
+        screenFrame: CGRect
+    ) -> [ScreenOverlayImage] {
+        var overlays: [ScreenOverlayImage] = []
+        overlays.reserveCapacity(pins.count)
+        for pin in pins where pin.frame.width > 0 && pin.frame.height > 0
+            && pin.frame.intersects(screenFrame) {
+            let localFrame = CGRect(
+                x: pin.frame.minX - screenFrame.minX,
+                y: screenFrame.maxY - pin.frame.maxY,
+                width: pin.frame.width,
+                height: pin.frame.height
+            )
+            overlays.append(ScreenOverlayImage(frame: localFrame, image: pin.image))
+        }
+        return overlays
+    }
+
     static func compositing(
         _ capture: CapturedScreen,
         overlays: [ScreenOverlayImage]
