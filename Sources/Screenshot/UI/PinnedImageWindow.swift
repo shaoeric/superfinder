@@ -527,7 +527,15 @@ final class PinTrackingView: NSView {
         // Momentum keeps zooming after the fingers stop, which makes the pin
         // feel like it is running away; the gesture itself already zoomed.
         guard event.momentumPhase.isEmpty else { return }
-        let delta = event.scrollingDeltaY
+        // The system-wide scroll direction tap may have inverted this event.
+        // Zooming should always follow the physical wheel/finger direction, so
+        // undo that one flip instead of letting the global setting reverse the
+        // zoom feel. Only timestamps recorded by the tap can match.
+        var delta = event.scrollingDeltaY
+        if let cgEvent = event.cgEvent,
+           ScrollFlipJournal.shared.consume(timestamp: cgEvent.timestamp) {
+            delta = -delta
+        }
         guard delta != 0 else { return }
         handleScrollZoom(
             delta: delta,

@@ -2,14 +2,15 @@
 
 仿“超级右键”的 macOS 小工具：**Finder 右键增强 + 菜单栏后台应用 + 截屏标注**。
 
-- 菜单栏常驻图标，菜单里提供「开始截屏 / 设置… / Finder 扩展状态 / 重新加载 Finder / 退出」
+- 菜单栏常驻图标，菜单里提供「开始截屏 / 设置… / 滚动方向 / Finder 扩展状态 / 重新加载 Finder / 退出」
 - 在 Finder 中对文件或文件夹右键，可直接剪切、移动、复制绝对路径，或切换显示/不显示隐藏文件
 - 在 Finder 窗口空白处右键，可把已剪切的文件移动到当前目录、复制当前目录路径，或切换显示/不显示隐藏文件
 - 全局快捷键 `⌃Q` 截屏：蒙版选区、矩形/线段/文本标注、像素橡皮擦、取色、撤销/重做、贴图、保存
+- 滚动方向：鼠标滚轮与触控板可分别设置「跟随系统 / 经典（Windows）/ 自然（跟手）」，立即生效、重启后保持
 - 后台自动启动（LaunchAgent），无悬浮球、无 Dock 图标
 - 单例运行：重复启动会唤起已运行的实例并打开设置，不会产生第二个进程
 
-当前版本：1.5.5（本地自签名证书，非 App Store、非公证）。
+当前版本：1.6.0（本地自签名证书，非 App Store、非公证）。
 
 ## 功能
 
@@ -160,13 +161,32 @@
 - 内存上限只作为**渲染安全阀**（防止异常分配/递归/卡死），不会为了压低内存而降低截图或标注质量；贴图内存不设产品级限制。
 - 空闲 CPU 增量接近 0；后台磁盘写入为 0（用户主动保存的文件除外）。
 
+## 滚动方向
+
+macOS 只有一个「自然滚动」开关，鼠标滚轮和触控板只能一起改；Windows 则习惯把两者分开。SuperFinder 接管全系统的滚动方向，并给鼠标和触控板两套独立设置：
+
+| 设置 | 经典（Windows） | 自然（跟手） |
+|---|---|---|
+| 鼠标滚轮 | 滚轮向下 = 页面向下 | 滚轮向上 = 页面向下 |
+| 触控板 | 双指下滑 = 页面向下 | 双指上滑 = 页面向下 |
+
+- 默认：鼠标滚轮「经典（Windows）」，触控板「自然（跟手）」；两行也可以单独改成「跟随系统」。
+- 入口有两处：菜单栏图标 →「滚动方向」，或「设置…」→「滚动方向」。
+- 改完立即生效，并写入偏好文件；重启 SuperFinder、注销或重启 Mac 后仍按最后一次设置运行。
+- 方向是**绝对方向**，不依赖 macOS 的「自然滚动」开关：之后在系统设置里改那个开关，不会让这里的「经典 / 自然」反过来。
+- 实现是一个 session 级事件 tap：只翻转滚动事件的 delta 和内嵌 HID 事件的方向，不改速度、加速度、惯性阶段和滚动条，也不记录任何滚动内容。
+- 触控板与妙控鼠标发送连续滚动事件，归入「触控板」；普通滚轮鼠标归入「鼠标滚轮」。
+- 需要一次「辅助功能」权限（与切换隐藏文件共用）。权限被撤销时设置里会显示「需要「辅助功能」权限」，重新授权后点「重新检测」即可。
+- 贴图上的滚轮缩放不受这个设置影响，保持原来的缩放手感。
+- 退出 SuperFinder 后事件 tap 随之移除，滚动方向恢复为 macOS 自带行为。
+
 ## 系统要求
 
 - macOS 13 或更高（开发验证环境：macOS 26.5 arm64）
 - 截屏功能要求 macOS 14+（ScreenCaptureKit `SCScreenshotManager`）
 - 无需 Xcode；使用 Command Line Tools 的 `swiftc` 构建
 - 截屏需要「屏幕录制」权限
-- 直接切换隐藏文件需要一次「辅助功能」权限
+- 直接切换隐藏文件、调整滚动方向各需要一次「辅助功能」权限
 
 ## 构建
 
@@ -285,6 +305,7 @@ MacBook 刘海屏的菜单栏空间有限，当图标多到放不下时，macOS 
 - 如果希望完全免提示，可以在「系统设置 → 隐私与安全性 → 完全磁盘访问权限」里手动加入 `SuperFinder.app`（可选）。
 - 截屏需要「屏幕录制」权限；不截屏时不会采集屏幕。
 - 直接显示/不显示隐藏文件需要一次性「辅助功能」权限：SuperFinder 会向 Finder 发送原生 `⌘⇧.`，从而不重启 Finder。授权一次后在稳定签名下长期有效。
+- 调整滚动方向同样需要「辅助功能」权限：SuperFinder 用它安装一个 session 事件 tap，只修改滚动事件的方向，不读取键盘输入，也不采集滚动内容。
 - 复制绝对路径、剪切操作本身不需要文件访问权限。
 
 ## 目录与数据
@@ -298,6 +319,7 @@ MacBook 刘海屏的菜单栏空间有限，当图标多到放不下时，macOS 
 | 扩展沙盒容器 | `~/Library/Containers/com.shaobt.superfinder.FinderSync` |
 | 命令队列 | `~/Library/Application Support/SuperFinder/commands` |
 | 剪切缓冲区 | 扩展容器内 `Application Support/SuperFinder/cut-buffer.json` |
+| 滚动方向设置 | `~/Library/Preferences/com.shaobt.superfinder.plist` 的 `scrollDirection.*` |
 | 截图保存 | 用户每次在保存面板选择的位置；无自动缓存目录 |
 
 扩展通过 `com.apple.security.temporary-exception.files.home-relative-path.read-write`
@@ -312,7 +334,7 @@ MacBook 刘海屏的菜单栏空间有限，当图标多到放不下时，macOS 
 ./scripts/run-tests.sh
 ```
 
-覆盖：命令 JSON 编解码、剪切缓冲区、路径格式化、菜单状态、移动计划/冲突/保留两者/替换/自移动保护/符号链接；截图事件坐标/多显示器几何、选区几何、标注命中、左上角旋转柄、实心矩形、冻结层、撤销/重做、合成裁剪、剪贴板 PNG/TIFF、贴图编辑会话/贴图合成、工作位图上限；工具栏 `#EBEBEB` 背景与深色图标、框选十字线、HUD 颜色块/C 键取色与 `#RRGGBB` 格式。
+覆盖：命令 JSON 编解码、剪切缓冲区、路径格式化、菜单状态、移动计划/冲突/保留两者/替换/自移动保护/符号链接；滚动方向策略（跟随系统/经典/自然 × 系统自然滚动开关）、每设备独立持久化、坏值回退、CGEvent 线/像素/定点 delta 与内嵌 HID 翻转、翻转日志；截图事件坐标/多显示器几何、选区几何、标注命中、左上角旋转柄、实心矩形、冻结层、撤销/重做、合成裁剪、剪贴板 PNG/TIFF、贴图编辑会话/贴图合成、工作位图上限；工具栏 `#EBEBEB` 背景与深色图标、框选十字线、HUD 颜色块/C 键取色与 `#RRGGBB` 格式。
 
 低功耗静态检查：
 
@@ -387,6 +409,9 @@ log show --last 5m --predicate 'subsystem == "com.shaobt.superfinder.FinderSync"
 - 截屏要求 macOS 14+；Finder 功能仍兼容 macOS 13。
 - 屏幕录制权限和辅助功能权限无法脚本自动授予；首次使用需在系统设置中允许。授权绑定稳定的本地签名身份，正常重建不会重置。
 - 快捷键固定 `⌃Q`，暂不提供自定义。
+- 滚动方向只在 SuperFinder 运行期间生效；退出应用后恢复 macOS 自带设置。
+- 同时运行其他滚动反转工具（iScroll、Scroll Reverser 等）会叠加翻转，二者选其一。
+- 妙控鼠标发送连续滚动事件，按「触控板」设置处理；普通滚轮鼠标按「鼠标滚轮」处理。
 - 贴图只存在内存中，退出应用后消失；不会为了内存预算压缩或降采样贴图。
 - 不支持滚动截屏、窗口自动识别、OCR、云端上传、自动保存历史。
 - Finder Sync 的监视范围不跨越文件系统边界；外接磁盘/挂载 DMG 中可能没有右键菜单（框架限制）。
@@ -401,6 +426,7 @@ log show --last 5m --predicate 'subsystem == "com.shaobt.superfinder.FinderSync"
 - 截屏核心：`Sources/Screenshot/Core/`，选区、标注、冻结层、合成。
 - 截屏服务/UI：`Sources/Screenshot/Service/`、`Sources/Screenshot/UI/`。
 - Finder 扩展：`Sources/Extension/`，`FIFinderSync` 子类，App Sandbox。
+- 滚动方向：`Sources/Scroll/Core/`（纯策略、delta 翻转、翻转日志）、`Service/`（session 事件 tap 与持久化）、`UI/`（设置区）。
 - 共享代码：`Sources/Shared/`，命令模型、移动引擎、菜单模型等。
 - 资源：`Resources/Info-Host.plist`、`Resources/Info-Extension.plist`、`Resources/Extension.entitlements`。
 - 构建脚本：`scripts/build.sh`；稳定签名：`scripts/setup-signing.sh`、`scripts/signing-config.sh`。

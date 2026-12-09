@@ -47,6 +47,12 @@ SCREENSHOT_SOURCES=(
   Sources/Screenshot/UI/*.swift
 )
 
+SCROLL_SOURCES=(
+  Sources/Scroll/Core/*.swift
+  Sources/Scroll/Service/*.swift
+  Sources/Scroll/UI/*.swift
+)
+
 HOST_SOURCES=(
   Sources/Host/ProcessRunner.swift
   Sources/Host/InstanceLock.swift
@@ -73,8 +79,8 @@ echo "==> Compiling host app"
   -framework AppKit -framework FinderSync -framework Carbon -framework QuartzCore \
   -framework ApplicationServices -framework CoreGraphics \
   -framework ScreenCaptureKit -framework ImageIO -framework UniformTypeIdentifiers \
-  -framework Vision \
-  "${SHARED_SOURCES[@]}" "${SCREENSHOT_SOURCES[@]}" "${HOST_SOURCES[@]}" \
+  -framework Vision -framework IOKit \
+  "${SHARED_SOURCES[@]}" "${SCREENSHOT_SOURCES[@]}" "${SCROLL_SOURCES[@]}" "${HOST_SOURCES[@]}" \
   -o "$HOST_BIN"
 
 echo "==> Compiling Finder extension"

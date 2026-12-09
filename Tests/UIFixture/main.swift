@@ -536,6 +536,133 @@ do {
     check(pin.image?.height == source.height, "the bitmap keeps its pixel height")
 }
 
+// MARK: - Scroll direction settings
+
+do {
+    var published: [ScrollDirectionConfiguration] = []
+    let view = ScrollDirectionSettingsView(configuration: .standard)
+    view.onChange = { published.append($0) }
+
+    checkEqual(view.mousePopup.numberOfItems, 3, "the mouse popup lists all three modes")
+    checkEqual(
+        view.mousePopup.titleOfSelectedItem,
+        "经典（Windows）",
+        "the mouse starts on the Windows mode"
+    )
+    checkEqual(
+        view.trackpadPopup.titleOfSelectedItem,
+        "自然（跟手）",
+        "the trackpad starts on natural"
+    )
+    check(
+        view.mouseDetail.stringValue.contains("滚轮向下"),
+        "the mouse detail explains the classic direction"
+    )
+    check(
+        view.trackpadDetail.stringValue.contains("双指上滑"),
+        "the trackpad detail explains the natural direction"
+    )
+
+    view.mousePopup.selectItem(at: 2)
+    view.mouseModeChanged(view.mousePopup)
+    checkEqual(published.last?.mouseMode, .natural, "choosing natural changes the mouse")
+    checkEqual(published.last?.trackpadMode, .natural, "the trackpad choice is unchanged")
+    checkEqual(published.last?.isEnabled, true, "choosing a mode turns the feature on")
+
+    view.enabledCheckbox.state = .off
+    view.enabledChanged(view.enabledCheckbox)
+    checkEqual(published.last?.isEnabled, false, "unchecking disables the feature")
+    checkEqual(published.last?.mouseMode, .natural, "disabling keeps the selected modes")
+
+    view.update(
+        configuration: ScrollDirectionConfiguration(
+            isEnabled: true,
+            mouseMode: .classic,
+            trackpadMode: .system
+        ),
+        status: .permissionMissing
+    )
+    checkEqual(
+        view.mousePopup.titleOfSelectedItem,
+        "经典（Windows）",
+        "update restores the mouse selection"
+    )
+    checkEqual(
+        view.trackpadPopup.titleOfSelectedItem,
+        "跟随系统",
+        "update restores the trackpad selection"
+    )
+    check(
+        view.mouseDetail.stringValue.contains("滚轮向下"),
+        "update restores the mouse explanation"
+    )
+    check(view.statusLabel.stringValue.contains("辅助功能"), "a missing permission is visible")
+    check(!view.grantButton.isHidden, "the permission button appears")
+    check(!view.recheckButton.isHidden, "the recheck button appears")
+
+    view.update(configuration: .standard, status: .active)
+    check(view.statusLabel.stringValue.contains("已生效"), "an active tap is visible")
+    check(view.grantButton.isHidden, "the permission button hides once active")
+    check(view.recheckButton.isHidden, "recheck hides once active")
+}
+
+// MARK: - Scroll tap vs. pin zoom
+
+do {
+    let source = makeImage(width: 400, height: 240)
+    let pin = PinnedImageWindow(
+        image: source,
+        pointSize: CGSize(width: 200, height: 120),
+        screenFrame: CGRect(x: 0, y: 0, width: 1440, height: 900)
+    )
+    pin.setFrameOrigin(CGPoint(x: 300, y: 300))
+    guard let tracking = pin.contentView as? PinTrackingView else {
+        check(false, "pin exposes its tracking view")
+        exit(1)
+    }
+
+    // Synthetic CGEvents carry timestamp 0, which the journal deliberately
+    // ignores; give each test event a unique, realistic timestamp.
+    var nextTimestamp: UInt64 = 9_000_000_000
+    func makeWheelEvent(deltaY: Int32) -> (NSEvent, UInt64)? {
+        guard let cgEvent = CGEvent(
+            scrollWheelEvent2Source: nil,
+            units: .line,
+            wheelCount: 1,
+            wheel1: deltaY,
+            wheel2: 0,
+            wheel3: 0
+        ) else { return nil }
+        nextTimestamp += 1
+        cgEvent.timestamp = nextTimestamp
+        cgEvent.setIntegerValueField(.scrollWheelEventDeltaAxis1, value: Int64(deltaY))
+        guard let event = NSEvent(cgEvent: cgEvent) else { return nil }
+        return (event, cgEvent.timestamp)
+    }
+
+    ScrollFlipJournal.shared.reset()
+    pin.setZoomScale(1, anchor: nil)
+    guard let (plain, _) = makeWheelEvent(deltaY: 4) else {
+        check(false, "a synthetic wheel event can be built")
+        exit(1)
+    }
+    check(plain.scrollingDeltaY > 0, "a wheel-up event arrives with a positive delta")
+    tracking.scrollWheel(with: plain)
+    check(pin.zoomScale > 1, "an untouched wheel-up event zooms the pin in")
+
+    pin.setZoomScale(1, anchor: nil)
+    guard let (flipped, stamp) = makeWheelEvent(deltaY: 4) else {
+        check(false, "a second synthetic wheel event can be built")
+        exit(1)
+    }
+    ScrollFlipJournal.shared.record(timestamp: stamp)
+    tracking.scrollWheel(with: flipped)
+    check(
+        pin.zoomScale < 1,
+        "an event inverted by the scroll tap is un-flipped before zooming"
+    )
+}
+
 // MARK: - Recognition end to end
 
 do {

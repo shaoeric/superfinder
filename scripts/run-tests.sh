@@ -37,6 +37,7 @@ mkdir -p "$BUILD/.module-cache" "$BUILD/.test-tmp"
   Sources/Screenshot/Core/ScreenshotPasteboard.swift \
   Sources/Screenshot/Core/TextSelectionModel.swift \
   Sources/Screenshot/Core/TextLayout.swift \
+  Sources/Scroll/Core/*.swift \
   -framework AppKit -framework QuartzCore \
   Tests/main.swift \
   -o "$BUILD/superfinder-tests"
@@ -45,6 +46,7 @@ mkdir -p "$BUILD/.module-cache" "$BUILD/.test-tmp"
 "$ROOT/scripts/check-drag-event-sync.sh"
 "$ROOT/scripts/check-finder-features.sh"
 "$ROOT/scripts/check-screenshot-features.sh"
+"$ROOT/scripts/check-scroll-features.sh"
 
 "$BUILD/superfinder-tests"
 

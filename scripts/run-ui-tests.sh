@@ -27,6 +27,8 @@ mkdir -p "$BUILD/.module-cache"
   Sources/Screenshot/UI/ColorPalettePanel.swift \
   Sources/Screenshot/UI/ScreenshotToast.swift \
   Sources/Screenshot/UI/PinnedImageWindow.swift \
+  Sources/Scroll/Core/*.swift \
+  Sources/Scroll/UI/ScrollDirectionSettingsView.swift \
   Tests/UIFixture/main.swift \
   -o "$BUILD/runner"
 

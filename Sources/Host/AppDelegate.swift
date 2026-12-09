@@ -76,12 +76,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcher.start()
         statusBar.refreshExtensionStatus()
 
+        // Installs the global scroll-direction tap when the feature is enabled
+        // and Accessibility has been granted. It reads the persisted
+        // configuration, so a relaunch always uses the latest choice.
+        ScrollDirectionService.shared.start()
+
         log.info("SuperFinder host app started")
 
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         hotKey.unregister()
+        ScrollDirectionService.shared.stop()
         screenshotController.shutdown()
         watcher?.stop()
         DistributedNotificationCenter.default().removeObserver(self)

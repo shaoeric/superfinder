@@ -10,8 +10,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         target: nil,
         action: nil
     )
-    private let versionLabel = NSTextField(labelWithString: "版本 1.5.5 · 本地自签名证书")
+    private let versionLabel = NSTextField(labelWithString: "版本 1.6.0 · 本地自签名证书")
     private let screenRecordingLabel = NSTextField(labelWithString: "")
+    private lazy var scrollSettingsView = ScrollDirectionSettingsView(
+        configuration: ScrollDirectionService.shared.configuration
+    )
 
     var onStartScreenshot: (() -> Void)?
 
@@ -33,7 +36,17 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         super.init(window: window)
         window.delegate = self
         buildUI()
+        NotificationCenter.default.addObserver(
+            self,
+            selector: #selector(scrollDirectionDidChange(_:)),
+            name: ScrollDirectionService.didChangeNotification,
+            object: nil
+        )
         refresh()
+    }
+
+    deinit {
+        NotificationCenter.default.removeObserver(self)
     }
 
     required init?(coder: NSCoder) {
@@ -56,18 +69,41 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private func buildUI() {
         guard let contentView = window?.contentView else { return }
 
+        // The settings hold more sections than fit on a laptop display. Scroll
+        // them instead of clipping the bottom (permissions, version, buttons).
+        let scrollView = NSScrollView()
+        scrollView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        contentView.addSubview(scrollView)
+
+        let documentView = SettingsDocumentView()
+        documentView.translatesAutoresizingMaskIntoConstraints = false
+        scrollView.documentView = documentView
+
         let stack = NSStackView()
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 12
         stack.translatesAutoresizingMaskIntoConstraints = false
-        contentView.addSubview(stack)
+        documentView.addSubview(stack)
 
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: contentView.leadingAnchor, constant: 24),
-            stack.trailingAnchor.constraint(equalTo: contentView.trailingAnchor, constant: -24),
-            stack.topAnchor.constraint(equalTo: contentView.topAnchor, constant: 24),
-            stack.bottomAnchor.constraint(lessThanOrEqualTo: contentView.bottomAnchor, constant: -24)
+            scrollView.leadingAnchor.constraint(equalTo: contentView.leadingAnchor),
+            scrollView.trailingAnchor.constraint(equalTo: contentView.trailingAnchor),
+            scrollView.topAnchor.constraint(equalTo: contentView.topAnchor),
+            scrollView.bottomAnchor.constraint(equalTo: contentView.bottomAnchor),
+
+            documentView.leadingAnchor.constraint(equalTo: scrollView.contentView.leadingAnchor),
+            documentView.topAnchor.constraint(equalTo: scrollView.contentView.topAnchor),
+            documentView.widthAnchor.constraint(equalTo: scrollView.contentView.widthAnchor),
+
+            stack.leadingAnchor.constraint(equalTo: documentView.leadingAnchor, constant: 24),
+            stack.trailingAnchor.constraint(equalTo: documentView.trailingAnchor, constant: -24),
+            stack.topAnchor.constraint(equalTo: documentView.topAnchor, constant: 24),
+            stack.bottomAnchor.constraint(equalTo: documentView.bottomAnchor, constant: -24)
         ])
 
         let title = NSTextField(labelWithString: AppConfig.appName)
@@ -124,6 +160,22 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             color: .secondaryLabelColor
         )
         addFullWidth(screenshotHint, to: stack)
+
+        stack.addArrangedSubview(makeSectionLabel("滚动方向"))
+
+        scrollSettingsView.onChange = { [weak self] configuration in
+            ScrollDirectionService.shared.apply(configuration)
+            self?.refreshScrollDirection()
+        }
+        scrollSettingsView.onRequestPermission = { [weak self] in
+            self?.requestScrollAccessibility()
+        }
+        scrollSettingsView.onRecheck = { [weak self] in
+            ScrollDirectionService.shared.refresh()
+            self?.refreshScrollDirection()
+        }
+        addFullWidth(scrollSettingsView, to: stack)
+        refreshScrollDirection()
 
         stack.addArrangedSubview(makeSectionLabel("菜单栏图标位置"))
 
@@ -225,6 +277,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     // MARK: - State
 
     private func refresh() {
+        refreshScrollDirection()
+
         if CGPreflightScreenCaptureAccess() {
             screenRecordingLabel.stringValue = "屏幕录制：已授权"
             screenRecordingLabel.textColor = .systemGreen
@@ -246,6 +300,31 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             let enabled = await LoginItemManager.shared.isEnabledAsync()
             self.autoStartCheckbox.state = enabled ? .on : .off
         }
+    }
+
+    private func refreshScrollDirection() {
+        scrollSettingsView.update(
+            configuration: ScrollDirectionService.shared.configuration,
+            status: ScrollDirectionService.shared.status
+        )
+    }
+
+    @objc private func scrollDirectionDidChange(_ notification: Notification) {
+        refreshScrollDirection()
+    }
+
+    private func requestScrollAccessibility() {
+        let alert = NSAlert()
+        alert.messageText = "需要「辅助功能」权限"
+        alert.informativeText = "SuperFinder 用它来调整全系统的滚动方向：只修改滚动事件的方向，不读取键盘输入，也不记录滚动内容。"
+            + "\n\n请在「系统设置 → 隐私与安全性 → 辅助功能」中打开 SuperFinder，然后回到这里点「重新检测」。"
+        alert.addButton(withTitle: "打开系统设置")
+        alert.addButton(withTitle: "稍后")
+        if alert.runModal() == .alertFirstButtonReturn {
+            FinderHiddenFilesToggler.requestAccessibilityPermission()
+        }
+        ScrollDirectionService.shared.refresh()
+        refreshScrollDirection()
     }
 
     private func apply(extensionState state: ExtensionStatus.State) {
@@ -365,4 +444,10 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         }
         refresh()
     }
+}
+
+/// A flipped document view so the settings stack starts at the visual top when
+/// the window is too short to show every section.
+private final class SettingsDocumentView: NSView {
+    override var isFlipped: Bool { true }
 }

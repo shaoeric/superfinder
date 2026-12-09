@@ -4,6 +4,10 @@ final class StatusBarController: NSObject, NSMenuDelegate {
     private let statusItem: NSStatusItem
     private let menu = NSMenu()
     private var extensionStatusItem: NSMenuItem!
+    private var scrollEnabledItem: NSMenuItem!
+    private var scrollMouseItems: [NSMenuItem] = []
+    private var scrollTrackpadItems: [NSMenuItem] = []
+    private var scrollPermissionItem: NSMenuItem!
     private var baseImage: NSImage?
     private var flashWorkItem: DispatchWorkItem?
     private var tooltipWorkItem: DispatchWorkItem?
@@ -54,6 +58,7 @@ final class StatusBarController: NSObject, NSMenuDelegate {
         settingsItem.keyEquivalentModifierMask = [.command]
         settingsItem.target = self
         menu.addItem(settingsItem)
+        addScrollDirectionMenu()
 
         menu.addItem(.separator())
 
@@ -92,10 +97,88 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         refreshExtensionStatus()
+        refreshScrollDirectionMenu()
     }
 
     func menuWillOpen(_ menu: NSMenu) {
         refreshExtensionStatus()
+        refreshScrollDirectionMenu()
+    }
+
+    // MARK: - Scroll direction
+
+    private func addScrollDirectionMenu() {
+        let root = NSMenuItem(title: "滚动方向", action: nil, keyEquivalent: "")
+        let submenu = NSMenu(title: "滚动方向")
+        submenu.autoenablesItems = false
+
+        scrollEnabledItem = NSMenuItem(
+            title: "启用滚动方向调整",
+            action: #selector(toggleScrollDirectionAction(_:)),
+            keyEquivalent: ""
+        )
+        scrollEnabledItem.target = self
+        submenu.addItem(scrollEnabledItem)
+        submenu.addItem(.separator())
+
+        for device in ScrollDevice.allCases {
+            let deviceItem = NSMenuItem(title: device.displayName, action: nil, keyEquivalent: "")
+            let deviceMenu = NSMenu(title: device.displayName)
+            deviceMenu.autoenablesItems = false
+            var modeItems: [NSMenuItem] = []
+            for (index, mode) in ScrollDirectionMode.allCases.enumerated() {
+                let item = NSMenuItem(
+                    title: mode.displayName,
+                    action: #selector(selectScrollDirectionModeAction(_:)),
+                    keyEquivalent: ""
+                )
+                item.target = self
+                item.tag = scrollTagBase(for: device) + index
+                item.toolTip = mode.detail(for: device)
+                deviceMenu.addItem(item)
+                modeItems.append(item)
+            }
+            deviceItem.submenu = deviceMenu
+            submenu.addItem(deviceItem)
+            switch device {
+            case .mouse: scrollMouseItems = modeItems
+            case .trackpad: scrollTrackpadItems = modeItems
+            }
+        }
+
+        submenu.addItem(.separator())
+        scrollPermissionItem = NSMenuItem(
+            title: "需要「辅助功能」权限…",
+            action: #selector(openScrollPermissionAction(_:)),
+            keyEquivalent: ""
+        )
+        scrollPermissionItem.target = self
+        submenu.addItem(scrollPermissionItem)
+
+        root.submenu = submenu
+        menu.addItem(root)
+        refreshScrollDirectionMenu()
+    }
+
+    private func refreshScrollDirectionMenu() {
+        guard scrollEnabledItem != nil else { return }
+        let configuration = ScrollDirectionService.shared.configuration
+        let status = ScrollDirectionService.shared.status
+        scrollEnabledItem.state = configuration.isEnabled ? .on : .off
+        for (index, item) in scrollMouseItems.enumerated() {
+            item.state = configuration.mouseMode == ScrollDirectionMode.allCases[index] ? .on : .off
+        }
+        for (index, item) in scrollTrackpadItems.enumerated() {
+            item.state = configuration.trackpadMode == ScrollDirectionMode.allCases[index] ? .on : .off
+        }
+        scrollPermissionItem.isHidden = !(configuration.isEnabled && status.needsPermission)
+    }
+
+    private func scrollTagBase(for device: ScrollDevice) -> Int {
+        switch device {
+        case .mouse: return 100
+        case .trackpad: return 200
+        }
     }
 
     // MARK: - Feedback
@@ -157,6 +240,34 @@ final class StatusBarController: NSObject, NSMenuDelegate {
 
     @objc private func reloadFinderAction(_ sender: Any?) {
         onReloadFinder?()
+    }
+
+    @objc private func toggleScrollDirectionAction(_ sender: Any?) {
+        var configuration = ScrollDirectionService.shared.configuration
+        configuration.isEnabled.toggle()
+        ScrollDirectionService.shared.apply(configuration)
+        refreshScrollDirectionMenu()
+        if configuration.isEnabled, ScrollDirectionService.shared.status.needsPermission {
+            onOpenSettings?()
+        }
+    }
+
+    @objc private func selectScrollDirectionModeAction(_ sender: NSMenuItem) {
+        let device: ScrollDevice = sender.tag >= 200 ? .trackpad : .mouse
+        let index = sender.tag - scrollTagBase(for: device)
+        guard index >= 0, index < ScrollDirectionMode.allCases.count else { return }
+        var configuration = ScrollDirectionService.shared.configuration
+        configuration = configuration.setting(ScrollDirectionMode.allCases[index], for: device)
+        configuration.isEnabled = true
+        ScrollDirectionService.shared.apply(configuration)
+        refreshScrollDirectionMenu()
+        if ScrollDirectionService.shared.status.needsPermission {
+            onOpenSettings?()
+        }
+    }
+
+    @objc private func openScrollPermissionAction(_ sender: Any?) {
+        onOpenSettings?()
     }
 
     @objc private func quitAction(_ sender: Any?) {

@@ -1032,6 +1032,195 @@ do {
     checkEqual(clamped, CGPoint(x: -52, y: -12), "a zoomed pin keeps 48 points on screen")
 }
 
+// MARK: - Scroll direction
+
+do {
+    let suiteName = "com.shaobt.superfinder.tests.scroll-\(UUID().uuidString)"
+    guard let defaults = UserDefaults(suiteName: suiteName) else {
+        fatalError("cannot create a test defaults suite")
+    }
+    defer { defaults.removePersistentDomain(forName: suiteName) }
+
+    let fresh = ScrollDirectionConfiguration(defaults: defaults)
+    check(fresh.isEnabled, "scroll direction is enabled by default")
+    checkEqual(fresh.mouseMode, .classic, "the mouse defaults to the Windows direction")
+    checkEqual(fresh.trackpadMode, .natural, "the trackpad defaults to the natural direction")
+
+    let custom = ScrollDirectionConfiguration(
+        isEnabled: false,
+        mouseMode: .natural,
+        trackpadMode: .classic
+    )
+    custom.persist(to: defaults)
+    checkEqual(
+        ScrollDirectionConfiguration(defaults: defaults),
+        custom,
+        "the configuration round trips through UserDefaults"
+    )
+
+    // A corrupted value must never disable the feature or move the defaults.
+    defaults.set("bogus", forKey: ScrollDirectionConfiguration.mouseKey)
+    defaults.set("bogus", forKey: ScrollDirectionConfiguration.trackpadKey)
+    let recovered = ScrollDirectionConfiguration(defaults: defaults)
+    check(!recovered.isEnabled, "a stored disabled flag survives a corrupt mode")
+    checkEqual(recovered.mouseMode, .classic, "an unknown mouse mode falls back to classic")
+    checkEqual(recovered.trackpadMode, .natural, "an unknown trackpad mode falls back to natural")
+    defaults.removePersistentDomain(forName: suiteName)
+
+    checkEqual(ScrollDevice.device(isContinuous: true), .trackpad, "continuous deltas belong to the trackpad")
+    checkEqual(ScrollDevice.device(isContinuous: false), .mouse, "line deltas belong to the wheel mouse")
+
+    // systemInverted is NSEvent.isDirectionInvertedFromDevice: true when macOS
+    // already applied natural scrolling. Classic and natural are absolute.
+    check(
+        !ScrollDirectionPolicy.needsInversion(mode: .system, systemInverted: true),
+        "system mode never touches a natural event"
+    )
+    check(
+        !ScrollDirectionPolicy.needsInversion(mode: .system, systemInverted: false),
+        "system mode never touches a classic event"
+    )
+    check(
+        ScrollDirectionPolicy.needsInversion(mode: .classic, systemInverted: true),
+        "classic mode undoes natural scrolling"
+    )
+    check(
+        !ScrollDirectionPolicy.needsInversion(mode: .classic, systemInverted: false),
+        "classic mode leaves an already classic event alone"
+    )
+    check(
+        !ScrollDirectionPolicy.needsInversion(mode: .natural, systemInverted: true),
+        "natural mode leaves a natural event alone"
+    )
+    check(
+        ScrollDirectionPolicy.needsInversion(mode: .natural, systemInverted: false),
+        "natural mode undoes classic scrolling"
+    )
+
+    let windowsSetup = ScrollDirectionConfiguration(
+        isEnabled: true,
+        mouseMode: .classic,
+        trackpadMode: .natural
+    )
+    check(
+        ScrollDirectionPolicy.needsInversion(
+            configuration: windowsSetup,
+            device: .mouse,
+            systemInverted: true
+        ),
+        "the Windows mouse setup flips a natural wheel event"
+    )
+    check(
+        !ScrollDirectionPolicy.needsInversion(
+            configuration: windowsSetup,
+            device: .trackpad,
+            systemInverted: true
+        ),
+        "the natural trackpad setup leaves a natural gesture alone"
+    )
+    check(
+        !ScrollDirectionPolicy.needsInversion(
+            configuration: ScrollDirectionConfiguration(
+                isEnabled: false,
+                mouseMode: .classic,
+                trackpadMode: .classic
+            ),
+            device: .mouse,
+            systemInverted: true
+        ),
+        "a disabled configuration never inverts"
+    )
+    check(
+        windowsSetup.setting(.classic, for: .trackpad).trackpadMode == .classic,
+        "setting one device leaves the other alone"
+    )
+    checkEqual(
+        ScrollDirectionPolicy.physicalDelta(3, wasInverted: true),
+        -3,
+        "the pin recovers the physical delta after a flip"
+    )
+    checkEqual(
+        ScrollDirectionPolicy.physicalDelta(3, wasInverted: false),
+        3,
+        "an unflipped delta stays as delivered"
+    )
+
+    // Event transformation. Setting the line delta makes macOS recompute the
+    // point/fixed fields, so the inverter must read everything first and write
+    // the point delta last.
+    guard let event = CGEvent(
+        scrollWheelEvent2Source: nil,
+        units: .pixel,
+        wheelCount: 2,
+        wheel1: 12,
+        wheel2: 5,
+        wheel3: 0
+    ) else {
+        fatalError("cannot create a synthetic scroll event")
+    }
+    event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis1, value: 12.5)
+    event.setDoubleValueField(.scrollWheelEventFixedPtDeltaAxis2, value: 5.5)
+    let before = ScrollEventInverter.deltas(of: event)
+    check(before.pointY > 0, "the synthetic event carries a vertical pixel delta")
+    check(before.pointX > 0, "the synthetic event carries a horizontal pixel delta")
+
+    ScrollEventInverter.invert(event)
+    let after = ScrollEventInverter.deltas(of: event)
+    checkEqual(after.lineY, -before.lineY, "inversion flips the vertical line delta")
+    checkEqual(after.lineX, -before.lineX, "inversion flips the horizontal line delta")
+    checkEqual(after.pointY, -before.pointY, "inversion flips the vertical pixel delta")
+    checkEqual(after.pointX, -before.pointX, "inversion flips the horizontal pixel delta")
+    checkEqual(after.fixedY, -before.fixedY, "inversion flips the vertical fixed delta")
+    checkEqual(after.fixedX, -before.fixedX, "inversion flips the horizontal fixed delta")
+    checkEqual(
+        event.getIntegerValueField(.scrollWheelEventIsContinuous),
+        1,
+        "inversion keeps the event continuous"
+    )
+
+    ScrollEventInverter.invert(event)
+    checkEqual(
+        ScrollEventInverter.deltas(of: event),
+        before,
+        "a second inversion restores every delta exactly"
+    )
+
+    // The tap records the events it inverted; the pin consumes its own event.
+    ScrollFlipJournal.shared.reset()
+    let stamp: UInt64 = 123_456_789
+    ScrollFlipJournal.shared.record(timestamp: stamp)
+    check(ScrollFlipJournal.shared.consume(timestamp: stamp), "a recorded flip is consumed")
+    check(!ScrollFlipJournal.shared.consume(timestamp: stamp), "a flip is consumed only once")
+    check(!ScrollFlipJournal.shared.consume(timestamp: 0), "a zero timestamp never matches")
+
+    for index in 1...100 {
+        ScrollFlipJournal.shared.record(timestamp: UInt64(index))
+    }
+    check(ScrollFlipJournal.shared.count <= 64, "the flip journal is bounded")
+    check(!ScrollFlipJournal.shared.consume(timestamp: 1), "the journal drops its oldest entry")
+    check(ScrollFlipJournal.shared.consume(timestamp: 100), "the newest flip is still recorded")
+
+    checkEqual(
+        ScrollDirectionMode.classic.detail(for: .mouse),
+        "滚轮向下 = 页面向下",
+        "the mouse detail names the wheel direction"
+    )
+    checkEqual(
+        ScrollDirectionMode.natural.detail(for: .trackpad),
+        "双指上滑 = 页面向下（内容跟手）",
+        "the trackpad detail names the finger direction"
+    )
+    checkEqual(ScrollDirectionStatus.active.displayName, "已生效（全系统）", "active status text")
+    check(
+        ScrollDirectionStatus.permissionMissing.needsPermission,
+        "a missing permission is actionable"
+    )
+    check(
+        ScrollDirectionStatus.failed("x").isFailure,
+        "a failure is reported as a failure"
+    )
+}
+
 // MARK: - Summary
 
 try? fileManager.removeItem(at: root)
