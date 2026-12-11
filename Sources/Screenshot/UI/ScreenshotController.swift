@@ -90,25 +90,34 @@ final class ScreenshotController {
             return
         }
 
-        NSApp.activate(ignoringOtherApps: true)
         sessionScreenSignature = Self.screenSignature()
         state = .capturing
-        installEventMonitor()
-        createChromeIfNeeded()
+        // Suspend Finder command handling for the whole session, including the
+        // first frame capture. This only flips a flag; it touches no windows.
+        onActiveChanged?(true)
         ScreenshotToast.shared.hide()
 
         let mouse = NSEvent.mouseLocation
         let screen = screen(containing: mouse) ?? NSScreen.main ?? NSScreen.screens[0]
-        createOverlays()
-        activateScreen(screen)
-        onActiveChanged?(true)
+        // Record the target now so the async callback can still verify it, but
+        // do not create or order a window yet.
+        activeScreen = screen
 
+        // Freeze the display before SuperFinder shows any window or becomes
+        // active. An overlay placed under the pointer makes the front app
+        // receive mouseExited, and activating SuperFinder resigns it; both
+        // dismiss hover-only UI (tooltips, CSS :hover popovers, custom HUDs)
+        // before ScreenCaptureKit gets its frame. Capturing first preserves
+        // that UI in the frozen base image the selection overlay edits.
         captureService.capture(screen: screen) { [weak self] result in
             guard let self, self.state == .capturing, !self.screensDiffer(screen, self.activeScreen) else { return }
             switch result {
             case .success(let captured):
                 self.captured = self.compositePins(into: captured, on: screen)
                 self.state = .selecting
+                self.createChromeIfNeeded()
+                self.createOverlays()
+                self.installEventMonitor()
                 self.activateScreen(screen)
                 self.log.info("Screenshot capture ready: \(captured.pixelWidth)x\(captured.pixelHeight, privacy: .public)")
                 if let current = self.screen(containing: NSEvent.mouseLocation),
@@ -118,7 +127,9 @@ final class ScreenshotController {
                 }
             case .failure(let error):
                 self.log.error("Screenshot capture failed: \(error.localizedDescription, privacy: .public)")
-                self.cleanup(restoreApp: true)
+                // No overlay was shown and SuperFinder was not activated, so
+                // there is no focus to restore before the alert.
+                self.cleanup(restoreApp: false)
                 self.showError("无法完成截屏", detail: error.localizedDescription)
             }
         }
@@ -236,7 +247,9 @@ final class ScreenshotController {
                 guard let self, let window else { return }
                 self.mouseExited(over: window)
             }
-            window.orderFrontRegardless()
+            // Overlays are ordered front by activateScreen once the frozen
+            // image is installed, so an empty dim window never flashes over
+            // the display.
             return window
         }
     }
@@ -257,6 +270,9 @@ final class ScreenshotController {
                 overlay.makeKey()
             } else {
                 overlay.overlayView.setCapturedScreen(nil)
+                // Other displays stay covered so moving the pointer there can
+                // trigger switchActiveScreen.
+                overlay.orderFrontRegardless()
             }
         }
         NSApp.activate(ignoringOtherApps: true)

@@ -293,6 +293,25 @@ if ! grep -q 'kCGImageDestinationLossyCompressionQuality: 1.0' "$CONTROLLER"; th
   fail "JPEG 保存质量不是最高，文字会出现压缩噪点"
 fi
 
+# Hover-only UI (tooltips, CSS :hover popovers, custom HUDs) must be frozen
+# before any SuperFinder window exists. Showing the full-screen overlay under
+# the pointer first sends mouseExited, and activating SuperFinder resigns the
+# front app; either one dismisses the hover content before the capture frame.
+BEGIN_CAPTURE_BODY="$(awk '/^    func beginCapture\(\)/{flag=1} flag{print} flag&&/^    }$/{exit}' "$CONTROLLER")"
+if [[ -z "$BEGIN_CAPTURE_BODY" ]]; then
+  fail "找不到 beginCapture，无法确认首帧截屏时机"
+fi
+CAPTURE_START_LINE="$(grep -n 'captureService.capture(screen: screen)' <<<"$BEGIN_CAPTURE_BODY" | head -n 1 | cut -d: -f1 || true)"
+OVERLAY_START_LINE="$(grep -n 'self.createOverlays()' <<<"$BEGIN_CAPTURE_BODY" | head -n 1 | cut -d: -f1 || true)"
+if [[ -z "$CAPTURE_START_LINE" || -z "$OVERLAY_START_LINE" ]]; then
+  fail "beginCapture 缺少首帧截屏或覆盖窗创建"
+elif (( CAPTURE_START_LINE >= OVERLAY_START_LINE )); then
+  fail "首帧截屏发生在覆盖窗显示之后，hover/提示信息会被提前关掉"
+fi
+if grep -q 'NSApp.activate' <<<"$BEGIN_CAPTURE_BODY"; then
+  fail "首帧截屏前激活了 SuperFinder，hover/提示信息会提前消失"
+fi
+
 if [[ "$FAILED" -ne 0 ]]; then
   exit 1
 fi
